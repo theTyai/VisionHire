@@ -56,7 +56,8 @@ export const assessments = pgTable('assessments', {
   passingMarks: num('passing_marks', 7),
   shuffleQuestions: boolean('shuffle_questions').notNull().default(true),
   shuffleOptions: boolean('shuffle_options').notNull().default(true),
-  logTabSwitches: boolean('log_tab_switches').notNull().default(false),
+  // Anti-cheat rules for this exam. See src/proctoring/rules.ts for every setting.
+  proctoring: jsonb('proctoring').$type<Proctoring>().notNull().default({}),
   resultsPublished: boolean('results_published').notNull().default(false),
   createdBy: uuid('created_by').notNull().references(() => users.id),
   createdAt: ts('created_at').notNull().defaultNow(),
@@ -121,6 +122,8 @@ export const testCases = pgTable('test_cases', {
   weight: num('weight', 6).notNull().default('1'),
 }, (t) => [index('test_cases_question_idx').on(t.questionId), check('test_cases_weight_check', sql`${t.weight} >= 0`)]);
 
+export type Proctoring = Partial<import('../proctoring/rules.js').ProctoringSettings>;
+
 // The paper: this student's question order, and option order for each question.
 export type Paper = { questionId: string; optionIds: string[] }[];
 
@@ -133,10 +136,22 @@ export const attempts = pgTable('attempts', {
   startedAt: ts('started_at').notNull().defaultNow(),
   endsAt: ts('ends_at').notNull(), // the only deadline that counts
   submittedAt: ts('submitted_at'),
-  submitReason: text('submit_reason', { enum: ['STUDENT', 'TIME_UP', 'ADMIN'] }),
+  submitReason: text('submit_reason', { enum: ['STUDENT', 'TIME_UP', 'ADMIN', 'VIOLATIONS'] }),
   lastSeenAt: ts('last_seen_at').notNull().defaultNow(),
   deviceNo: integer('device_no').notNull().default(1),
+  // Integrity counters, kept up to date by the server from integrity_events.
   tabSwitches: integer('tab_switches').notNull().default(0),
+  awayMs: bigint('away_ms', { mode: 'number' }).notNull().default(0),
+  fullscreenExits: integer('fullscreen_exits').notNull().default(0),
+  pastes: integer('pastes').notNull().default(0),
+  integrityScore: integer('integrity_score').notNull().default(0),
+  ip: text('ip'),
+  clientId: text('client_id'), // a random id the browser keeps, to tell a refresh from a second device
+  // A message an admin sent during the exam (shown as a banner at the student's next check-in).
+  adminMessage: text('admin_message'),
+  adminMessageAt: ts('admin_message_at'),
+  disqualified: boolean('disqualified').notNull().default(false),
+  reviewNote: text('review_note'),
   score: num('score', 7),
   solvedCount: integer('solved_count').notNull().default(0),
   scoredAt: ts('scored_at'),
@@ -189,6 +204,17 @@ export const submissions = pgTable('submissions', {
   index('submissions_history_idx').on(t.attemptId, t.questionId, t.createdAt.desc()),
   check('submissions_code_size', sql`octet_length(${t.code}) BETWEEN 1 AND 65536`),
 ]);
+
+// 12. Everything suspicious the exam screen noticed (or the server noticed), one row per event.
+export const integrityEvents = pgTable('integrity_events', {
+  id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+  attemptId: uuid('attempt_id').notNull().references(() => attempts.id, { onDelete: 'cascade' }),
+  type: text('type').notNull(),
+  questionId: uuid('question_id'),
+  detail: jsonb('detail').notNull().default({}),
+  clientAt: ts('client_at'),
+  createdAt: ts('created_at').notNull().defaultNow(),
+}, (t) => [index('integrity_events_attempt_idx').on(t.attemptId, t.createdAt)]);
 
 // 11. What admins did, and when
 export const adminLog = pgTable('admin_log', {
