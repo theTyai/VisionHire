@@ -18,6 +18,7 @@ import { adminResultsRouter, resultsRouter } from './results/routes.js';
 import { adminAssessmentsRouter } from './admin/assessments.js';
 import { adminPeopleRouter } from './admin/people.js';
 import { adminMonitorRouter } from './admin/monitor.js';
+import { adminIntegrityRouter } from './admin/integrity.js';
 
 /**
  * Protection against cross-site requests (CSRF): every change must be sent as JSON.
@@ -71,7 +72,7 @@ export function createApp() {
   const admin = express.Router();
   admin.use(requireAdmin);
   admin.use('/assessments', adminAssessmentsRouter);
-  admin.use(adminPeopleRouter, adminMonitorRouter, adminResultsRouter);
+  admin.use(adminPeopleRouter, adminMonitorRouter, adminIntegrityRouter, adminResultsRouter);
   api.use('/admin', admin);
 
   api.use((_req, _res, next) => next(new HttpError(404, 'NOT_FOUND', 'No such API route.')));

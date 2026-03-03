@@ -9,6 +9,7 @@ import { badRequest, idParam, notFound, parse } from '../lib/http.js';
 import { toNum } from '../lib/util.js';
 import { phaseOf } from '../assessments/phase.js';
 import { finalizeAttempt } from '../attempts/finalize.js';
+import { integrityLevel, settingsOf } from '../proctoring/rules.js';
 import { publicSubmission } from '../attempts/routes.js';
 import { queueStats } from '../submissions/judge-routes.js';
 import { getAssessment } from './assessments.js';
@@ -31,7 +32,9 @@ adminMonitorRouter.get('/assessments/:id/live', async (req, res) => {
     userId: users.id, name: users.name, email: users.email, scholarNo: users.scholarNo,
     attemptId: attempts.id, startedAt: attempts.startedAt, endsAt: attempts.endsAt, submittedAt: attempts.submittedAt,
     submitReason: attempts.submitReason, lastSeenAt: attempts.lastSeenAt, deviceNo: attempts.deviceNo,
-    tabSwitches: attempts.tabSwitches, score: attempts.score,
+    tabSwitches: attempts.tabSwitches, score: attempts.score, awayMs: attempts.awayMs,
+    fullscreenExits: attempts.fullscreenExits, pastes: attempts.pastes, integrityScore: attempts.integrityScore,
+    disqualified: attempts.disqualified, ip: attempts.ip,
     answered: sql<number>`(SELECT count(*)::int FROM answers x WHERE x.attempt_id = ${attempts.id}
       AND (cardinality(x.selected_options) > 0 OR length(coalesce(x.code, '')) > 0))`,
   }).from(registrations)
@@ -45,14 +48,15 @@ adminMonitorRouter.get('/assessments/:id/live', async (req, res) => {
     let state: 'NOT_STARTED' | 'ACTIVE' | 'OFFLINE' | 'SUBMITTED' = 'NOT_STARTED';
     if (r.submittedAt) state = 'SUBMITTED';
     else if (r.attemptId) state = now - r.lastSeenAt!.getTime() > OFFLINE_AFTER_SECONDS * 1000 ? 'OFFLINE' : 'ACTIVE';
-    return { ...r, state, score: r.score == null ? null : toNum(r.score) };
+    const integrity = r.attemptId ? integrityLevel(r.integrityScore ?? 0, r.submitReason, !!r.disqualified) : null;
+    return { ...r, state, integrity, score: r.score == null ? null : toNum(r.score) };
   });
   const count = (s: string) => people.filter((p) => p.state === s).length;
   res.json({
     serverNow: new Date(),
-    assessment: { id: a.id, title: a.title, phase: phaseOf(a), startsAt: a.startsAt, endsAt: a.endsAt, durationMinutes: a.durationMinutes, logTabSwitches: a.logTabSwitches },
+    assessment: { id: a.id, title: a.title, phase: phaseOf(a), startsAt: a.startsAt, endsAt: a.endsAt, durationMinutes: a.durationMinutes, proctoring: settingsOf(a.proctoring) },
     questionCount,
-    totals: { registered: people.length, notStarted: count('NOT_STARTED'), active: count('ACTIVE'), offline: count('OFFLINE'), submitted: count('SUBMITTED') },
+    totals: { flagged: people.filter((p) => p.integrity === 'RED' || p.integrity === 'AMBER').length, registered: people.length, notStarted: count('NOT_STARTED'), active: count('ACTIVE'), offline: count('OFFLINE'), submitted: count('SUBMITTED') },
     judge: await queueStats(),
     people,
   });
