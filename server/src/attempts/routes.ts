@@ -10,6 +10,8 @@ import { limitPerUser } from '../lib/rate-limit.js';
 import { toNum } from '../lib/util.js';
 import { optionsFor, testsFor } from '../questions/load.js';
 import { finalizeAttempt } from './finalize.js';
+import { CLIENT_EVENTS, settingsOf } from '../proctoring/rules.js';
+import { noteIp, recordEvents, serverEvent } from '../proctoring/events.js';
 
 export const attemptsRouter = Router();
 
@@ -28,12 +30,16 @@ const replacedError = () => conflict('SESSION_REPLACED', 'This exam was opened o
  */
 attemptsRouter.post('/:id/open', async (req, res) => {
   const t = await ownAttempt(idParam(req), req.user!.id);
+  const { clientId } = parse(z.object({ clientId: z.string().max(64).optional() }).strict(), req.body ?? {});
   const [a] = await db.select().from(assessments).where(eq(assessments.id, t.assessmentId));
   let deviceNo = t.deviceNo;
   if (!t.submittedAt) {
-    const [u] = await db.update(attempts).set({ deviceNo: sql`${attempts.deviceNo} + 1`, lastSeenAt: new Date() })
+    const [u] = await db.update(attempts).set({ deviceNo: sql`${attempts.deviceNo} + 1`, lastSeenAt: new Date(), clientId: clientId ?? t.clientId })
       .where(eq(attempts.id, t.id)).returning({ deviceNo: attempts.deviceNo });
     deviceNo = u.deviceNo;
+    // A refresh in the same browser keeps its id; a different browser or laptop does not.
+    if (clientId && t.clientId && clientId !== t.clientId) await serverEvent(t.id, 'DEVICE_TAKEOVER', { from: t.clientId, to: clientId });
+    await noteIp(t, req.ip);
   }
   const qids = t.paper.map((p) => p.questionId);
   const qs = qids.length ? await db.select().from(questions).where(inArray(questions.id, qids)) : [];
@@ -57,7 +63,7 @@ attemptsRouter.post('/:id/open', async (req, res) => {
     serverNow: new Date(),
     graceSeconds: config.SAVE_GRACE_SECONDS,
     attempt: { id: t.id, deviceNo, endsAt: t.endsAt, startedAt: t.startedAt, submittedAt: t.submittedAt, submitReason: t.submitReason },
-    assessment: { id: a.id, title: a.title, logTabSwitches: a.logTabSwitches, durationMinutes: a.durationMinutes },
+    assessment: { id: a.id, title: a.title, durationMinutes: a.durationMinutes, proctoring: settingsOf(a.proctoring) },
     user: { name: req.user!.name, scholarNo: req.user!.scholarNo },
     paper,
     answers: saved.map((s) => ({
@@ -72,9 +78,13 @@ attemptsRouter.get('/:id/state', async (req, res) => {
   const id = idParam(req);
   const [t] = await db.update(attempts).set({ lastSeenAt: new Date() })
     .where(and(eq(attempts.id, id), eq(attempts.userId, req.user!.id)))
-    .returning({ endsAt: attempts.endsAt, submittedAt: attempts.submittedAt, deviceNo: attempts.deviceNo, submitReason: attempts.submitReason });
+    .returning();
   if (!t) throw notFound('That attempt');
-  res.json({ serverNow: new Date(), ...t });
+  await noteIp(t, req.ip);
+  res.json({
+    serverNow: new Date(), endsAt: t.endsAt, submittedAt: t.submittedAt, deviceNo: t.deviceNo, submitReason: t.submitReason,
+    adminMessage: t.adminMessage, adminMessageAt: t.adminMessageAt,
+  });
 });
 
 const saveLimit = limitPerUser(240, 60_000, 'save');
@@ -135,15 +145,29 @@ attemptsRouter.put('/:id/answers/:questionId', saveLimit, async (req, res) => {
   res.json({ ...result, serverNow: new Date() });
 });
 
-attemptsRouter.post('/:id/events', limitPerUser(60, 60_000, 'events'), async (req, res) => {
+const eventsBody = z.object({
+  device: z.number().int().positive(),
+  events: z.array(z.object({
+    type: z.enum(CLIENT_EVENTS as [string, ...string[]]),
+    at: z.coerce.date().optional(),
+    questionId: z.string().uuid().nullable().optional(),
+    detail: z.record(z.string(), z.union([z.string().max(500), z.number(), z.boolean()])).optional(),
+  }).strict()).min(1).max(50),
+}).strict();
+
+/**
+ * Integrity events from the exam screen (left the window, pasted, left fullscreen…), sent in small batches.
+ * The server counts them, so a student cannot change the count in the browser, and applies the exam's rules.
+ */
+attemptsRouter.post('/:id/events', limitPerUser(120, 60_000, 'events'), async (req, res) => {
   const attemptId = idParam(req);
-  const body = parse(z.object({ type: z.enum(['TAB_HIDDEN']) }).strict(), req.body);
+  const body = parse(eventsBody, req.body);
   const t = await ownAttempt(attemptId, req.user!.id);
-  const [a] = await db.select({ log: assessments.logTabSwitches }).from(assessments).where(eq(assessments.id, t.assessmentId));
-  if (a.log && !t.submittedAt && body.type === 'TAB_HIDDEN') {
-    await db.update(attempts).set({ tabSwitches: sql`${attempts.tabSwitches} + 1` }).where(eq(attempts.id, attemptId));
-  }
-  res.status(204).end();
+  if (!t.submittedAt && t.deviceNo !== body.device) throw replacedError();
+  const [a] = await db.select({ proctoring: assessments.proctoring }).from(assessments).where(eq(assessments.id, t.assessmentId));
+  if (!settingsOf(a.proctoring).trackEvents) return res.json({ warning: null, submitted: !!t.submittedAt });
+  const r = await recordEvents(attemptId, body.events as Parameters<typeof recordEvents>[1]);
+  res.json({ warning: r?.warning ?? null, submitted: r?.submitted ?? false });
 });
 
 attemptsRouter.post('/:id/submit', async (req, res) => {

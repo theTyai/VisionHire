@@ -3,7 +3,7 @@ import { db, pool } from '../db/client.js';
 import { config } from '../config.js';
 import { scoreAttempt } from './scoring.js';
 
-export type SubmitReason = 'STUDENT' | 'TIME_UP' | 'ADMIN';
+export type SubmitReason = 'STUDENT' | 'TIME_UP' | 'ADMIN' | 'VIOLATIONS';
 
 /**
  * Closes an attempt. Repeating it does nothing (the WHERE submitted_at IS NULL check).
