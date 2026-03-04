@@ -27,6 +27,7 @@ if (!existing.length) {
   const now = Date.now();
   const [a] = await db.insert(assessments).values({
     joinCode: 'DEMO24', title: 'CodeCrux practice round', status: 'PUBLISHED',
+    proctoring: { preset: 'PRACTICE', trackEvents: true },
     instructionsMd: [
       '- The exam lasts **30 minutes** from the moment you press Start.',
       '- Single-choice questions lose 1 mark if wrong. Multiple-select questions have no negative marking.',

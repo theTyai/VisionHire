@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { db } from '../db/client.js';
 import { assessments, attempts, questions, registrations, type Paper } from '../db/schema.js';
 import { HttpError, conflict, idParam, notFound, parse } from '../lib/http.js';
+import { settingsOf } from '../proctoring/rules.js';
 import { shuffle, toNum } from '../lib/util.js';
 import { phaseOf } from './phase.js';
 import { optionsFor } from '../questions/load.js';
@@ -79,7 +80,7 @@ assessmentsRouter.get('/:id', async (req, res) => {
     assessment: {
       id: a.id, title: a.title, instructionsMd: a.instructionsMd, startsAt: a.startsAt, endsAt: a.endsAt,
       durationMinutes: a.durationMinutes, phase: phaseOf(a), resultsPublished: a.resultsPublished,
-      logTabSwitches: a.logTabSwitches,
+      proctoring: settingsOf(a.proctoring),
       questionCount: qs.length, single: count('SINGLE'), multiple: count('MULTIPLE'), coding: count('CODING'),
       totalMarks: qs.reduce((s, q) => s + toNum(q.marks), 0),
       negativeMarking: qs.some((q) => toNum(q.negative) > 0),

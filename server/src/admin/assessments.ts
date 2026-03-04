@@ -10,6 +10,7 @@ import { makeCode, money, toNum } from '../lib/util.js';
 import { phaseOf } from '../assessments/phase.js';
 import { optionsFor, testsFor } from '../questions/load.js';
 import { parseQuestionCsv } from '../questions/import.js';
+import { PRESETS, proctoringSettings } from '../proctoring/rules.js';
 import { questionInput, questionProblems, type QuestionInput } from '../questions/input.js';
 
 export const adminAssessmentsRouter = Router();
@@ -25,7 +26,7 @@ const settings = z.object({
   passingMarks: z.coerce.number().min(0).nullable().default(null),
   shuffleQuestions: z.boolean().default(true),
   shuffleOptions: z.boolean().default(true),
-  logTabSwitches: z.boolean().default(false),
+  proctoring: proctoringSettings.default(PRESETS.OFF),
 }).strict().refine((s) => !s.startsAt || !s.endsAt || s.endsAt > s.startsAt, {
   message: 'The exam must close after it opens.', path: ['endsAt'],
 });

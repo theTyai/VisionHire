@@ -19,11 +19,13 @@ export async function ranking(assessmentId: string) {
   const { rows } = await db.execute<{
     rank: number; user_id: string; name: string; email: string; scholar_no: string | null; attempt_id: string;
     score: string | null; solved_count: number; minutes: number; submitted_at: Date | null; submit_reason: string | null; tab_switches: number;
+    integrity_score: number; disqualified: boolean; pastes: number; fullscreen_exits: number;
   }>(sql`
-    SELECT rank() OVER (ORDER BY t.score DESC NULLS LAST, t.solved_count DESC, t.submitted_at - t.started_at) :: int AS rank,
+    SELECT rank() OVER (ORDER BY t.disqualified, t.score DESC NULLS LAST, t.solved_count DESC, t.submitted_at - t.started_at) :: int AS rank,
            u.id AS user_id, u.name, u.email, u.scholar_no, t.id AS attempt_id, t.score, t.solved_count,
            round(extract(epoch FROM (coalesce(t.submitted_at, now()) - t.started_at)) / 60, 1)::float AS minutes,
-           t.submitted_at, t.submit_reason, t.tab_switches
+           t.submitted_at, t.submit_reason, t.tab_switches,
+           t.integrity_score, t.disqualified, t.pastes, t.fullscreen_exits
     FROM attempts t JOIN users u ON u.id = t.user_id
     WHERE t.assessment_id = ${assessmentId} AND t.submitted_at IS NOT NULL
     ORDER BY rank, u.name`);
@@ -75,7 +77,7 @@ resultsRouter.get('/:id/leaderboard', async (req, res) => {
   const rows = await ranking(a.id);
   res.json({
     title: a.title,
-    rows: rows.slice(0, 100).map((r) => ({ rank: r.rank, name: r.name, score: r.score, solved: r.solved_count, minutes: r.minutes, me: r.user_id === req.user!.id })),
+    rows: rows.filter((r) => !r.disqualified).slice(0, 100).map((r) => ({ rank: r.rank, name: r.name, score: r.score, solved: r.solved_count, minutes: r.minutes, me: r.user_id === req.user!.id })),
     me: rows.find((r) => r.user_id === req.user!.id)?.rank ?? null,
     total: rows.length,
   });
@@ -110,9 +112,9 @@ const csvCell = (v: unknown) => {
 adminResultsRouter.get('/assessments/:id/results.csv', async (req, res) => {
   const a = await getAssessment(idParam(req));
   const rows = await ranking(a.id);
-  const header = ['Rank', 'Name', 'Email', 'Scholar number', 'Score', 'Coding solved', 'Minutes', 'Submitted', 'How', 'Tab switches'];
+  const header = ['Rank', 'Name', 'Email', 'Scholar number', 'Score', 'Coding solved', 'Minutes', 'Submitted', 'How', 'Tab switches', 'Pastes', 'Fullscreen exits', 'Integrity score', 'Disqualified'];
   const lines = [header, ...rows.map((r) => [r.rank, r.name, r.email, r.scholar_no, r.score, r.solved_count, r.minutes,
-    r.submitted_at?.toISOString(), r.submit_reason, r.tab_switches])].map((l) => l.map(csvCell).join(','));
+    r.submitted_at?.toISOString(), r.submit_reason, r.tab_switches, r.pastes, r.fullscreen_exits, r.integrity_score, r.disqualified ? 'yes' : ''])].map((l) => l.map(csvCell).join(','));
   const safeName = a.title.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'results';
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${safeName}-results.csv"`);
