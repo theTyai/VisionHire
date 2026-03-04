@@ -24,12 +24,13 @@ export async function makeUser(role: 'ADMIN' | 'PARTICIPANT' = 'PARTICIPANT') {
 }
 
 /** A live exam with 2 single-choice, 1 multiple-select (partial) and 1 coding question. */
-export async function makeExam(adminId: string, opts: { durationMinutes?: number; endsInMinutes?: number } = {}) {
+export async function makeExam(adminId: string, opts: { durationMinutes?: number; endsInMinutes?: number; proctoring?: Record<string, unknown> } = {}) {
   const now = Date.now();
   const [a] = await db.insert(assessments).values({
     joinCode: `T${Math.random().toString(36).slice(2, 7).toUpperCase()}`, title: 'Test exam', status: 'PUBLISHED',
     startsAt: new Date(now - 60_000), endsAt: new Date(now + (opts.endsInMinutes ?? 120) * 60_000),
     durationMinutes: opts.durationMinutes ?? 60, createdBy: adminId, shuffleQuestions: false, shuffleOptions: false,
+    proctoring: opts.proctoring ?? {},
   }).returning();
   const qs = [];
   const specs = [
