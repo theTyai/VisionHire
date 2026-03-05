@@ -13,7 +13,8 @@ import { isStarter } from './starters';
 
 export type Answer = { selected: string[]; code: string | null; language: Language | null; forReview: boolean; version: number };
 export type SaveStatus = 'saved' | 'saving' | 'offline';
-export type Ending = null | { reason: 'STUDENT' | 'TIME_UP' | 'ADMIN' | 'CLOSED' };
+export type Ending = null | { reason: 'STUDENT' | 'TIME_UP' | 'ADMIN' | 'CLOSED' | 'VIOLATIONS'; why?: string };
+export type AdminMessage = { text: string; at: string } | null;
 
 type Engine = {
   data: OpenAttempt;
@@ -29,6 +30,11 @@ type Engine = {
   flush: () => Promise<boolean>;
   finish: () => Promise<void>;
   takeOver: () => Promise<void>;
+  /** The device number this tab holds; sent with every change so a second tab is noticed. */
+  device: () => number;
+  /** The server closed the exam (for example for breaking the rules). */
+  endNow: (reason: NonNullable<Ending>['reason'], why?: string) => void;
+  adminMessage: AdminMessage;
 };
 
 const Ctx = createContext<Engine | null>(null);
@@ -60,6 +66,7 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
   const sending = useRef(false);
   const timers = useRef<Record<string, number>>({});
   const stopped = useRef(!!initial.attempt.submittedAt);
+  const [adminMessage, setAdminMessage] = useState<AdminMessage>(null);
 
   const persist = useCallback(() => {
     const n = Object.keys(pending.current).length;
@@ -149,7 +156,8 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
     if (ended) return;
     const check = async () => {
       try {
-        const s = await get<{ endsAt: string; submittedAt: string | null; deviceNo: number; submitReason: string | null }>(`/attempts/${attemptId}/state`);
+        const s = await get<{ endsAt: string; submittedAt: string | null; deviceNo: number; submitReason: string | null; adminMessage: string | null; adminMessageAt: string | null }>(`/attempts/${attemptId}/state`);
+        if (s.adminMessage && s.adminMessageAt) setAdminMessage((m) => (m?.at === s.adminMessageAt ? m : { text: s.adminMessage!, at: s.adminMessageAt! }));
         const newEnd = Date.parse(s.endsAt);
         setEndsAt((old) => {
           if (newEnd > old + 1000) setExtendedBy(Math.round((newEnd - old) / 60000));
@@ -175,14 +183,6 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
     }, 500);
     return () => clearInterval(t);
   }, [endsAt, ended, flush]);
-
-  // Optional tab-switch counter (only if the organiser switched it on).
-  useEffect(() => {
-    if (!data.assessment.logTabSwitches || ended) return;
-    const onHide = () => { if (document.visibilityState === 'hidden') post(`/attempts/${attemptId}/events`, { type: 'TAB_HIDDEN' }).catch(() => {}); };
-    document.addEventListener('visibilitychange', onHide);
-    return () => document.removeEventListener('visibilitychange', onHide);
-  }, [attemptId, data.assessment.logTabSwitches, ended]);
 
   // Warn before closing the tab while answers are still unsent.
   useEffect(() => {
@@ -214,10 +214,16 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
     pump();
   }, [onReopen, pump, setAnswers]);
 
+  const getDevice = useCallback(() => device.current, []);
+  const endNow = useCallback<Engine['endNow']>((reason, why) => {
+    stopped.current = true;
+    setEnded((x) => x ?? { reason, why });
+  }, []);
+
   const value = useMemo<Engine>(() => ({
     data, paper: data.paper, answers, status, pendingCount, endsAt, replaced, ended, extendedBy,
-    setAnswer, flush, finish, takeOver,
-  }), [data, answers, status, pendingCount, endsAt, replaced, ended, extendedBy, setAnswer, flush, finish, takeOver]);
+    setAnswer, flush, finish, takeOver, device: getDevice, endNow, adminMessage,
+  }), [data, answers, status, pendingCount, endsAt, replaced, ended, extendedBy, setAnswer, flush, finish, takeOver, getDevice, endNow, adminMessage]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

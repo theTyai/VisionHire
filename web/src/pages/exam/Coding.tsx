@@ -10,6 +10,7 @@ import { Button, ErrorBox, Markdown, Select } from '../../components/ui';
 import { useExam } from './engine';
 import { STARTERS, isStarter } from './starters';
 import { ExamBar, ReviewDialog } from './Exam';
+import { pastedJustNow, reportEvent, setCurrentQuestion } from './proctor';
 
 const MONACO_LANG: Record<Language, string> = { C: 'c', CPP: 'cpp', JAVA: 'java', PYTHON: 'python' };
 
@@ -37,6 +38,7 @@ export function CodingPage() {
   const busy = list.some((s) => s.status === 'QUEUED' || s.status === 'RUNNING');
   const bestFinal = useMemo(() => list.filter((s) => !s.sampleOnly && s.marks != null).reduce<Submission | null>((b, s) => (!b || (s.marks ?? 0) > (b.marks ?? 0) ? s : b), null), [list]);
 
+  useEffect(() => setCurrentQuestion(questionId ?? null), [questionId]);
   useEffect(() => { if (saved?.language && saved.language !== language) setLanguage(saved.language); }, [saved?.language]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!q || q.type !== 'CODING') return <div className="p-10">That question is not a coding question.</div>;
 
@@ -93,6 +95,14 @@ export function CodingPage() {
               language={MONACO_LANG[language]}
               value={code}
               onChange={(v) => setAnswer(q.id, { code: v ?? '', language }, { debounceMs: 1200 })}
+              onMount={(editor) => {
+                // A big block of code appearing at once, without a paste we already saw, is worth a look.
+                editor.onDidChangeModelContent((e) => {
+                  if (e.isFlush || pastedJustNow() || isStarter(editor.getValue())) return;
+                  const chars = Math.max(0, ...e.changes.map((c) => c.text.length));
+                  if (chars >= 200) reportEvent('LARGE_INSERT', { chars });
+                });
+              }}
               options={{ fontSize: 15, fontFamily: '"IBM Plex Mono", monospace', minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4, automaticLayout: true }}
             />
           </div>

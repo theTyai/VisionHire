@@ -10,6 +10,7 @@ import { clock, minutesWords } from '../../lib/time';
 import type { OpenAttempt, PaperQuestion } from '../../lib/types';
 import { Button, ErrorBox, Loading, Logo, Markdown, Modal } from '../../components/ui';
 import { ExamProvider, isAnswered, useExam, type Answer } from './engine';
+import { Proctor, clientId, setCurrentQuestion } from './proctor';
 
 const CodingPage = lazy(() => import('./Coding').then((m) => ({ default: m.CodingPage })));
 const LETTERS = 'ABCDEFGHIJ';
@@ -18,17 +19,18 @@ export function ExamPage() {
   const { id } = useParams();
   const q = useQuery({
     queryKey: ['open-attempt', id],
-    queryFn: () => post<OpenAttempt>(`/attempts/${id}/open`),
+    queryFn: () => post<OpenAttempt>(`/attempts/${id}/open`, { clientId: clientId() }),
     staleTime: Infinity, gcTime: 0, retry: 3,
   });
   if (q.isPending) return <Loading text="Opening your exam" />;
   if (q.error) return <div className="mx-auto max-w-xl p-10"><ErrorBox error={q.error} /><Link to="/" className="mt-4 inline-block font-semibold">Back to dashboard</Link></div>;
   return (
-    <ExamProvider data={q.data} onReopen={() => post<OpenAttempt>(`/attempts/${id}/open`)}>
+    <ExamProvider data={q.data} onReopen={() => post<OpenAttempt>(`/attempts/${id}/open`, { clientId: clientId() })}>
       <Routes>
         <Route index element={<ExamScreen />} />
         <Route path="code/:questionId" element={<CodingPage />} />
       </Routes>
+      <Proctor />
       <Overlays />
     </ExamProvider>
   );
@@ -104,6 +106,7 @@ function ExamScreen() {
   const [reviewing, setReviewing] = useState(false);
   useEffect(() => sessionStorage.setItem('vc-q', String(i)), [i]);
   const q = paper[Math.min(i, paper.length - 1)];
+  useEffect(() => setCurrentQuestion(q?.id ?? null), [q?.id]);
   if (!q) return <div className="p-10">This exam has no questions.</div>;
   const a = answers[q.id];
   const picked = a?.selected ?? [];
@@ -258,16 +261,22 @@ function Overlays() {
   const [busy, setBusy] = useState(false);
   const answered = useMemo(() => paper.filter((q) => isAnswered(q, answers[q.id])).length, [paper, answers]);
   if (ended) {
-    const title = ended.reason === 'TIME_UP' ? 'Time is up. Your exam was submitted.' : ended.reason === 'ADMIN' ? 'An organiser submitted your exam.' : 'Your exam is submitted.';
+    const title = ended.reason === 'TIME_UP' ? 'Time is up. Your exam was submitted.'
+      : ended.reason === 'ADMIN' ? 'An organiser submitted your exam.'
+      : ended.reason === 'VIOLATIONS' ? 'Your exam was submitted automatically.'
+      : 'Your exam is submitted.';
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-brand-dark p-6 text-white">
         <div className="max-w-[520px]">
           <svg width="72" height="72" viewBox="0 0 72 72" aria-hidden="true"><circle cx="36" cy="36" r="34" fill="#F2A900" /><path d="M22 37l10 10 19-22" fill="none" stroke="#10231E" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" /></svg>
           <h2 className="wide mt-6 mb-2.5 text-[40px] leading-tight font-bold">{title}</h2>
+          {ended.reason === 'VIOLATIONS' && (
+            <p className="mb-3 rounded-md bg-white/10 px-4 py-3 text-lg">{ended.why ?? 'The exam rules were broken too many times.'} The organisers will review it.</p>
+          )}
           <p className="mb-6 text-lg text-on-dark">
             {pendingCount > 0 && status === 'offline'
               ? `${pendingCount} answer(s) could not be sent before the end because you were offline. Tell an organiser now.`
-              : `${answered === 1 ? "Your 1 answer is" : `All ${answered} answers are`} stored. Results appear on your dashboard when Vision Club publishes them.`}
+              : `${answered === 0 ? 'No answers were given.' : answered === 1 ? 'Your 1 answer is stored.' : `All ${answered} answers are stored.`} Results appear on your dashboard when Vision Club publishes them.`}
           </p>
           <Link to="/" className="inline-flex min-h-[50px] items-center rounded-md bg-white px-6 font-bold text-brand-dark no-underline">Go to dashboard</Link>
         </div>

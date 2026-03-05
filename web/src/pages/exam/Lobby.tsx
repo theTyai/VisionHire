@@ -9,12 +9,14 @@ import { clock, dateOf, timeOf, untilText } from '../../lib/time';
 import type { AttemptSummary, Phase } from '../../lib/types';
 import { Button, Checkbox, ErrorBox, Loading, Markdown, PhaseBadge } from '../../components/ui';
 import { Header, participantLinks } from '../../components/Header';
+import { rulesForStudents, type ProctoringSettings } from '../../lib/proctoring';
+import { enterFullscreen } from './proctor';
 
 type Detail = {
   serverNow: string;
   assessment: {
     id: string; title: string; instructionsMd: string; startsAt: string | null; endsAt: string | null; durationMinutes: number;
-    phase: Phase; resultsPublished: boolean; logTabSwitches: boolean; questionCount: number; single: number; multiple: number;
+    phase: Phase; resultsPublished: boolean; proctoring: ProctoringSettings; questionCount: number; single: number; multiple: number;
     coding: number; totalMarks: number; negativeMarking: boolean;
   };
   attempt: AttemptSummary;
@@ -30,6 +32,10 @@ export function ExamLobbyPage() {
     mutationFn: () => post<{ attemptId: string }>(`/assessments/${id}/start`),
     onSuccess: (r) => nav(`/attempts/${r.attemptId}`),
   });
+  const resume = async (attemptId: string) => {
+    if (q.data?.assessment.proctoring.trackEvents && q.data.assessment.proctoring.requireFullscreen) await enterFullscreen();
+    nav(`/attempts/${attemptId}`);
+  };
 
   if (q.isPending) return <Loading />;
   if (q.error) return <div className="p-8"><ErrorBox error={q.error} /></div>;
@@ -39,6 +45,14 @@ export function ExamLobbyPage() {
   const open = a.phase !== 'DRAFT' && startsIn <= 0 && closesIn > 0;
   const lateBy = closesIn < a.durationMinutes * 60 ? closesIn : null;
 
+  const rules = rulesForStudents(a.proctoring);
+  const extended = !!(screen as Screen & { isExtended?: boolean }).isExtended;
+  const screenBlocked = a.proctoring.trackEvents && a.proctoring.singleScreen && extended;
+  const begin = async () => {
+    // Fullscreen has to be asked for from the click itself, before anything else.
+    if (a.proctoring.trackEvents && a.proctoring.requireFullscreen) await enterFullscreen();
+    start.mutate();
+  };
   const parts = [
     a.single && `${a.single} single-choice`, a.multiple && `${a.multiple} multiple-select`, a.coding && `${a.coding} coding`,
   ].filter(Boolean).join(', ');
@@ -70,8 +84,13 @@ export function ExamLobbyPage() {
                 <li>When time runs out, the exam is submitted for you.</li>
                 {a.negativeMarking && <li>Some questions take marks away for a wrong answer. The marks are shown on each question.</li>}
                 {a.coding > 0 && <li>Coding questions accept C, C++, Java and Python. Your best submission counts, and code you didn't submit is submitted when time ends.</li>}
-                {a.logTabSwitches && <li>Organisers can see how many times you left the exam tab. It does not end your exam.</li>}
               </ul>
+              {rules.length > 0 && (
+                <>
+                  <h3 className="wide mt-8 mb-3 text-lg font-bold">Exam rules</h3>
+                  <ul className="flex list-disc flex-col gap-2 pl-5 text-sub">{rules.map((r) => <li key={r}>{r}</li>)}</ul>
+                </>
+              )}
             </div>
             {a.phase === 'UPCOMING' && <PracticeQuestion />}
           </section>
@@ -88,7 +107,7 @@ export function ExamLobbyPage() {
                 <>
                   <div className="wide text-2xl font-bold">Exam in progress</div>
                   <p className="mt-2 text-on-dark">Time keeps running while you're away.</p>
-                  <Button variant="amber" size="lg" className="mt-5 w-full" onClick={() => nav(`/attempts/${attempt.id}`)}>Continue the exam</Button>
+                  <Button variant="amber" size="lg" className="mt-5 w-full" onClick={() => resume(attempt.id)}>Continue the exam</Button>
                 </>
               ) : (
                 <>
@@ -102,11 +121,12 @@ export function ExamLobbyPage() {
                   )}
                   {closesIn > 0 && (
                     <div className="mt-6 rounded-lg bg-white/10 p-3">
-                      <Checkbox checked={agreed} onChange={setAgreed} label={<span className="text-white">I've read the instructions</span>} />
+                      <Checkbox checked={agreed} onChange={setAgreed} label={<span className="text-white">{rules.length ? "I've read the instructions and agree to the exam rules" : "I've read the instructions"}</span>} />
                     </div>
                   )}
+                  {closesIn > 0 && screenBlocked && <p className="mt-4 rounded-md bg-amber-soft px-3 py-2 text-ink">A second screen is connected. This exam allows one screen only: disconnect it, then reload this page.</p>}
                   {closesIn > 0 && (
-                    <Button variant="amber" size="lg" className="mt-4 w-full" disabled={!open || !agreed} busy={start.isPending} onClick={() => start.mutate()}>
+                    <Button variant="amber" size="lg" className="mt-4 w-full" disabled={!open || !agreed || screenBlocked} busy={start.isPending} onClick={begin}>
                       {open ? 'Start the exam' : 'Start unlocks when the exam opens'}
                     </Button>
                   )}
