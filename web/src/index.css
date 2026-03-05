@@ -62,3 +62,9 @@ a:hover { color: var(--color-brand-dark); }
 .md th, .md td { border: 1px solid var(--color-line); padding: 4px 10px; }
 .md a { font-weight: 600; }
 }
+
+/* Exams that block copying: question text cannot be selected (inputs and the code editor still can). */
+@layer base {
+  body.vc-noselect { user-select: none; -webkit-user-select: none; }
+  body.vc-noselect input, body.vc-noselect textarea, body.vc-noselect .monaco-editor { user-select: text; -webkit-user-select: text; }
+}

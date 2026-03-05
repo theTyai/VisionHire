@@ -1,3 +1,4 @@
+import type { ProctoringSettings } from './proctoring';
 export type Role = 'ADMIN' | 'PARTICIPANT';
 export type User = { id: string; email: string; name: string; role: Role; scholarNo: string | null; mustChangePassword: boolean };
 export type Phase = 'DRAFT' | 'CANCELLED' | 'ARCHIVED' | 'UPCOMING' | 'LIVE' | 'ENDED';
@@ -26,7 +27,7 @@ export type SavedAnswer = {
 export type OpenAttempt = {
   serverNow: string; graceSeconds: number;
   attempt: { id: string; deviceNo: number; endsAt: string; startedAt: string; submittedAt: string | null; submitReason: string | null };
-  assessment: { id: string; title: string; logTabSwitches: boolean; durationMinutes: number };
+  assessment: { id: string; title: string; durationMinutes: number; proctoring: ProctoringSettings };
   user: { name: string; scholarNo: string | null };
   paper: PaperQuestion[];
   answers: SavedAnswer[];

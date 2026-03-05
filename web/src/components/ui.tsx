@@ -94,7 +94,7 @@ export const Textarea = ({ className = '', ...p }: TextareaHTMLAttributes<HTMLTe
 export function Checkbox({ label, checked, onChange, hint }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; hint?: ReactNode }) {
   return (
     <label className="flex cursor-pointer items-start gap-3 py-1">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-1 h-5 w-5 accent-brand" />
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-1 h-5 w-5 flex-none accent-brand" />
       <span>
         <span className="font-medium">{label}</span>
         {hint && <span className="block text-[15px] text-muted">{hint}</span>}
