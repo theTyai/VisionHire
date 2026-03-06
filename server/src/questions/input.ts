@@ -15,6 +15,9 @@ export const questionInput = z.object({
   partialMarks: z.boolean().default(false),
   timeLimitMs: z.coerce.number().int().min(100).max(10000).default(2000),
   memoryLimitMb: z.coerce.number().int().min(16).max(1024).default(256),
+  answerKey: z.string().trim().max(2000).default(''),
+  tolerance: z.coerce.number().min(0).max(1e6).default(0),
+  sectionId: z.string().uuid().nullable().default(null),
   options: z.array(z.object({
     bodyMd: z.string().trim().min(1, 'An option is empty.').max(2000),
     isCorrect: z.boolean(),
@@ -31,9 +34,13 @@ export type QuestionInput = z.infer<typeof questionInput>;
 export { LANGUAGES };
 
 /** Problems that would make a question unfair or broken. Empty list = fine. */
-export function questionProblems(q: Pick<QuestionInput, 'type' | 'options' | 'tests'>): string[] {
+export function questionProblems(q: Pick<QuestionInput, 'type' | 'options' | 'tests'> & { answerKey?: string }): string[] {
   const p: string[] = [];
-  if (q.type === 'CODING') {
+  if (q.type === 'NUMERIC') {
+    if (!q.answerKey || !Number.isFinite(Number(q.answerKey))) p.push('needs the right number as its answer');
+  } else if (q.type === 'TEXT') {
+    if (!acceptedAnswers(q.answerKey ?? '').length) p.push('needs at least one accepted answer');
+  } else if (q.type === 'CODING') {
     if (!q.tests.some((t) => t.isSample)) p.push('needs at least one sample test');
     if (!q.tests.some((t) => !t.isSample)) p.push('needs at least one hidden test');
     if (q.tests.length && q.tests.every((t) => t.weight === 0)) p.push('all tests have weight 0');
@@ -45,3 +52,7 @@ export function questionProblems(q: Pick<QuestionInput, 'type' | 'options' | 'te
   }
   return p;
 }
+
+/** Short-text answers are compared without caring about case, extra spaces or a final full stop. */
+export const normalizeText = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.]+$/, '');
+export const acceptedAnswers = (key: string) => key.split('\n').map(normalizeText).filter(Boolean);

@@ -1,6 +1,8 @@
 // Bulk upload: turns a CSV file into questions. One row = one choice question.
 // Columns: type,title,question,topic,difficulty,marks,negative,option_a,option_b,option_c,option_d,option_e,option_f,correct
 // "correct" lists letters, for example "B" or "A;C".
+// NUMERIC and TEXT rows put the answer in an "answer" column (TEXT: several accepted answers separated by |),
+// and NUMERIC can have a "tolerance" column.
 import { parse as parseCsv } from 'csv-parse/sync';
 import { questionInput, questionProblems, type QuestionInput } from './input.js';
 
@@ -26,7 +28,9 @@ export function parseQuestionCsv(text: string): ImportResult {
     const parsed = questionInput.safeParse({
       type, title: r.title || (r.question ?? '').slice(0, 80), bodyMd: r.question, topic: r.topic || '',
       difficulty: (r.difficulty || 'MEDIUM').toUpperCase(), marks: r.marks || 4, negativeMarks: r.negative || 0,
-      partialMarks: false, options,
+      partialMarks: false, options: ['NUMERIC', 'TEXT'].includes(type) ? [] : options,
+      answerKey: (r.answer ?? '').split('|').map((x) => x.trim()).filter(Boolean).join('\n'),
+      tolerance: r.tolerance || 0,
     });
     if (!parsed.success) {
       out.errors.push({ row, message: parsed.error.issues.map((x) => `${x.path.join('.') || 'row'}: ${x.message}`).join('; ') });

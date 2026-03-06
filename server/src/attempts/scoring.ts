@@ -3,8 +3,9 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { answers, attempts, options, questions, submissions } from '../db/schema.js';
 import { money, toNum } from '../lib/util.js';
+import { acceptedAnswers, normalizeText } from '../questions/input.js';
 
-type Q = { type: 'SINGLE' | 'MULTIPLE' | 'CODING'; marks: number; negative: number; partial: boolean };
+type Q = { type: 'SINGLE' | 'MULTIPLE' | 'NUMERIC' | 'TEXT' | 'CODING'; marks: number; negative: number; partial: boolean };
 
 /**
  * Marks for one choice question.
@@ -22,6 +23,24 @@ export function choiceMarks(q: Q, selected: string[], correct: string[]): number
   if (wrongPicked) return -q.negative;
   if (selected.length === right.size) return q.marks;
   return q.partial ? (q.marks * selected.length) / right.size : -q.negative;
+}
+
+/**
+ * Marks for a typed answer.
+ * - NUMERIC: right if within the tolerance (|answer - key| <= tolerance). "3.50" and "3.5" are the same.
+ * - TEXT: right if it matches one of the accepted answers, ignoring case and extra spaces.
+ * Blank is 0; wrong loses the negative marks.
+ */
+export function typedMarks(q: Q, answer: string | null | undefined, key: string, tolerance: number): number {
+  const a = (answer ?? '').trim();
+  if (!a) return 0;
+  if (q.type === 'NUMERIC') {
+    const n = Number(a.replace(/,/g, ''));
+    const k = Number(key);
+    if (!Number.isFinite(n) || !Number.isFinite(k)) return -q.negative;
+    return Math.abs(n - k) <= tolerance + 1e-9 ? q.marks : -q.negative;
+  }
+  return acceptedAnswers(key).includes(normalizeText(a)) ? q.marks : -q.negative;
 }
 
 /** Marks for a coding question: share of test weight passed. Decision D2: the best submission counts. */
@@ -60,6 +79,9 @@ export async function scoreAttempt(attemptId: string) {
       const b = best.find((x) => x.questionId === q.id);
       m = toNum(b?.marks);
       if (b?.solved) solved++;
+    } else if (q.type === 'NUMERIC' || q.type === 'TEXT') {
+      const a = saved.find((x) => x.questionId === q.id);
+      m = typedMarks(info, a?.textAnswer, q.answerKey, toNum(q.tolerance));
     } else {
       const a = saved.find((x) => x.questionId === q.id);
       m = choiceMarks(info, a?.selectedOptions ?? [], correct.filter((c) => c.questionId === q.id).map((c) => c.id));
