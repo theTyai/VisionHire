@@ -5,6 +5,8 @@ import { ApiError, del, get, patch, post } from '../../lib/api';
 import { fromLocalInput, toLocalInput } from '../../lib/time';
 import { Button, Card, Checkbox, ErrorBox, Field, Input, Notice, Textarea } from '../../components/ui';
 import { examKey, type AdminExamDetail } from './Exam';
+import { ProctoringCard } from './ProctoringCard';
+import { PRESETS, type ProctoringSettings } from '../../lib/proctoring';
 
 export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
   const a = exam.assessment;
@@ -13,15 +15,16 @@ export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
   const [f, setF] = useState({
     title: a.title, instructionsMd: a.instructionsMd, startsAt: toLocalInput(a.startsAt), endsAt: toLocalInput(a.endsAt),
     durationMinutes: a.durationMinutes, registrationOpen: a.registrationOpen, maxParticipants: a.maxParticipants ?? '',
-    passingMarks: a.passingMarks ?? '', shuffleQuestions: a.shuffleQuestions, shuffleOptions: a.shuffleOptions, logTabSwitches: a.logTabSwitches,
+    passingMarks: a.passingMarks ?? '', shuffleQuestions: a.shuffleQuestions, shuffleOptions: a.shuffleOptions,
   });
+  const [proctoring, setProctoring] = useState<ProctoringSettings>({ ...PRESETS.OFF, ...a.proctoring });
   const [saved, setSaved] = useState(false);
   const set = <K extends keyof typeof f>(k: K) => (v: (typeof f)[K]) => { setF({ ...f, [k]: v }); setSaved(false); };
   const refresh = () => { qc.invalidateQueries({ queryKey: examKey(a.id) }); qc.invalidateQueries({ queryKey: ['admin-exams'] }); };
 
   const save = useMutation({
     mutationFn: () => patch(`/admin/assessments/${a.id}`, {
-      ...f, startsAt: fromLocalInput(f.startsAt), endsAt: fromLocalInput(f.endsAt),
+      ...f, proctoring, startsAt: fromLocalInput(f.startsAt), endsAt: fromLocalInput(f.endsAt),
       maxParticipants: f.maxParticipants === '' ? null : Number(f.maxParticipants),
       passingMarks: f.passingMarks === '' ? null : Number(f.passingMarks),
     }),
@@ -38,8 +41,6 @@ export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
     <div className="flex flex-wrap items-start gap-8">
       <form className="min-w-0 flex-[999_1_560px]" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
         <Card className="flex flex-col gap-5">
-          <ErrorBox error={save.error} />
-          {saved && <Notice tone="ok">Saved.</Notice>}
           <Field label="Title" error={fields.title}>{(id) => <Input id={id} value={f.title} onChange={(e) => set('title')(e.target.value)} />}</Field>
           <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
             <Field label="Opens" hint="Students can start from this time." error={fields.startsAt}>{(id) => <Input id={id} type="datetime-local" value={f.startsAt} onChange={(e) => set('startsAt')(e.target.value)} />}</Field>
@@ -55,10 +56,14 @@ export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
             <Checkbox label="Anyone with the code can join" hint="Turn off to allow only students you add." checked={f.registrationOpen} onChange={set('registrationOpen')} />
             <Checkbox label="Shuffle question order" hint="Each student gets their own order." checked={f.shuffleQuestions} onChange={set('shuffleQuestions')} />
             <Checkbox label="Shuffle option order" checked={f.shuffleOptions} onChange={set('shuffleOptions')} />
-            <Checkbox label="Count tab switches" hint="Shown to admins only. Never ends an exam." checked={f.logTabSwitches} onChange={set('logTabSwitches')} />
           </div>
-          <div><Button type="submit" busy={save.isPending}>Save settings</Button></div>
         </Card>
+        <div className="mt-6"><ProctoringCard value={proctoring} onChange={(v) => { setProctoring(v); setSaved(false); }} /></div>
+        <div className="sticky bottom-0 mt-6 flex items-center gap-4 rounded-xl bg-white/95 p-4 backdrop-blur">
+          <Button type="submit" busy={save.isPending}>Save settings</Button>
+          {saved && <span className="font-semibold text-brand-ink">Saved.</span>}
+          <ErrorBox error={save.error} />
+        </div>
       </form>
       <aside className="flex min-w-0 flex-[1_1_300px] flex-col gap-6">
         <Card>

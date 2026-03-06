@@ -3,6 +3,7 @@ import { NavLink, Route, Routes, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { get } from '../../lib/api';
 import type { Phase, QuestionType } from '../../lib/types';
+import type { ProctoringSettings } from '../../lib/proctoring';
 import { ErrorBox, Loading, PhaseBadge } from '../../components/ui';
 import { Header, adminLinks } from '../../components/Header';
 import { ExamSettings } from './ExamSettings';
@@ -10,6 +11,7 @@ import { ExamQuestions } from './ExamQuestions';
 import { ExamStudents } from './ExamStudents';
 import { ExamLive } from './ExamLive';
 import { ExamResults } from './ExamResults';
+import { IntegrityReport } from './IntegrityReport';
 
 export type AdminQuestion = {
   id: string; type: QuestionType; position: number; title: string; bodyMd: string; topic: string; difficulty: 'EASY' | 'MEDIUM' | 'HARD';
@@ -23,7 +25,7 @@ export type AdminExamDetail = {
   assessment: {
     id: string; title: string; joinCode: string; instructionsMd: string; status: string; phase: Phase; startsAt: string | null; endsAt: string | null;
     durationMinutes: number; registrationOpen: boolean; maxParticipants: number | null; passingMarks: string | null;
-    shuffleQuestions: boolean; shuffleOptions: boolean; logTabSwitches: boolean; resultsPublished: boolean;
+    shuffleQuestions: boolean; shuffleOptions: boolean; proctoring: Partial<ProctoringSettings>; resultsPublished: boolean;
   };
   questions: AdminQuestion[];
 };
@@ -69,6 +71,7 @@ export function AdminExam() {
               <Route path="students" element={<ExamStudents exam={q.data} />} />
               <Route path="live" element={<ExamLive exam={q.data} />} />
               <Route path="results" element={<ExamResults exam={q.data} />} />
+              <Route path="attempts/:attemptId" element={<IntegrityReport exam={q.data} />} />
             </Routes>
           </>
         )}

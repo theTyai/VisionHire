@@ -5,8 +5,9 @@ import { dateTimeOf } from '../../lib/time';
 import { LANGUAGE_NAMES, VERDICT_TEXT, type Language } from '../../lib/types';
 import { Button, Card, Empty, ErrorBox, Loading, Modal, Notice } from '../../components/ui';
 import type { AdminExamDetail } from './Exam';
+import { Link } from 'react-router-dom';
 
-type Row = { rank: number; user_id: string; name: string; email: string; scholar_no: string | null; score: number; solved_count: number; minutes: number; submit_reason: string; tab_switches: number };
+type Row = { rank: number; user_id: string; name: string; email: string; scholar_no: string | null; score: number; solved_count: number; minutes: number; submit_reason: string; tab_switches: number; integrity_score: number; disqualified: boolean; attempt_id: string; plagiarism?: number | null };
 type Results = { published: boolean; pendingJudging: number; stats: { count: number; average: number; highest: number; lowest: number; passed: number | null }; rows: Row[] };
 type Sub = { id: string; name: string; scholarNo: string | null; question: string; language: Language; status: string; passed: number | null; total: number | null; marks: number | null; createdAt: string; code: string };
 
@@ -24,6 +25,7 @@ export function ExamResults({ exam }: { exam: AdminExamDetail }) {
   if (r.isPending) return <Loading />;
   if (r.error) return <ErrorBox error={r.error} />;
   const s = r.data.stats;
+  const tracking = !!exam.assessment.proctoring?.trackEvents;
   return (
     <div>
       <div className="mb-6 grid grid-cols-5 gap-4 max-md:grid-cols-2">
@@ -47,7 +49,7 @@ export function ExamResults({ exam }: { exam: AdminExamDetail }) {
       {r.data.rows.length === 0 ? <Empty title="No submissions yet">Scores appear as students finish.</Empty> : (
         <div className="relative overflow-x-auto rounded-xl bg-white">
           <table className="w-full min-w-[760px] border-separate border-spacing-0 text-left">
-            <thead><tr className="text-[15px] text-muted">{['Rank', 'Name', 'Scholar no.', 'Score', hasCoding ? 'Solved' : '', 'Minutes', 'Finished by', exam.assessment.logTabSwitches ? 'Tab switches' : ''].map((h, i) => <th key={i} className="border-b border-line px-4 py-3 font-semibold">{h}</th>)}</tr></thead>
+            <thead><tr className="text-[15px] text-muted">{['Rank', 'Name', 'Scholar no.', 'Score', hasCoding ? 'Solved' : '', 'Minutes', 'Finished by', tracking ? 'Integrity' : ''].map((h, i) => <th key={i} className="border-b border-line px-4 py-3 font-semibold">{h}</th>)}</tr></thead>
             <tbody>
               {r.data.rows.map((row) => (
                 <tr key={row.user_id}>
@@ -57,8 +59,13 @@ export function ExamResults({ exam }: { exam: AdminExamDetail }) {
                   <td className="nums border-b border-line px-4 py-3 font-bold">{row.score}</td>
                   <td className="nums border-b border-line px-4 py-3">{hasCoding ? row.solved_count : ''}</td>
                   <td className="nums border-b border-line px-4 py-3">{row.minutes}</td>
-                  <td className="border-b border-line px-4 py-3">{row.submit_reason === 'TIME_UP' ? 'Time ran out' : row.submit_reason === 'ADMIN' ? 'Admin' : 'Student'}</td>
-                  <td className="nums border-b border-line px-4 py-3">{exam.assessment.logTabSwitches ? row.tab_switches : ''}</td>
+                  <td className="border-b border-line px-4 py-3">{row.submit_reason === 'TIME_UP' ? 'Time ran out' : row.submit_reason === 'ADMIN' ? 'Admin' : row.submit_reason === 'VIOLATIONS' ? 'Rules (auto)' : 'Student'}</td>
+                  <td className="border-b border-line px-4 py-3">
+                    <Link to={`/admin/exams/${id}/attempts/${row.attempt_id}`} className="flex flex-col no-underline">
+                      {row.disqualified ? <span className="w-fit rounded-full bg-danger-soft px-2.5 py-0.5 text-sm font-bold text-danger">Disqualified</span>
+                        : tracking ? <span className="nums text-sm">Score {row.integrity_score}</span> : <span className="text-sm">Report</span>}
+                    </Link>
+                  </td>
                 </tr>
               ))}
             </tbody>
