@@ -15,7 +15,9 @@ const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' 
 const num = (name: string, p: number) => numeric(name, { precision: p, scale: 2 });
 
 export const ROLES = ['ADMIN', 'PARTICIPANT'] as const;
-export const QUESTION_TYPES = ['SINGLE', 'MULTIPLE', 'CODING'] as const;
+export const QUESTION_TYPES = ['SINGLE', 'MULTIPLE', 'NUMERIC', 'TEXT', 'CODING'] as const;
+/** How many questions of each difficulty to pick at random for each student. */
+export type Pick = { EASY?: number; MEDIUM?: number; HARD?: number };
 export const LANGUAGES = ['C', 'CPP', 'JAVA', 'PYTHON'] as const;
 export const VERDICTS = ['ACCEPTED', 'WRONG_ANSWER', 'COMPILATION_ERROR', 'RUNTIME_ERROR',
   'TIME_LIMIT', 'MEMORY_LIMIT', 'JUDGE_ERROR'] as const;
@@ -56,6 +58,8 @@ export const assessments = pgTable('assessments', {
   passingMarks: num('passing_marks', 7),
   shuffleQuestions: boolean('shuffle_questions').notNull().default(true),
   shuffleOptions: boolean('shuffle_options').notNull().default(true),
+  // Random question pool for exams without sections: null = everyone gets every question.
+  pick: jsonb('pick').$type<Pick>(),
   // Anti-cheat rules for this exam. See src/proctoring/rules.ts for every setting.
   proctoring: jsonb('proctoring').$type<Proctoring>().notNull().default({}),
   resultsPublished: boolean('results_published').notNull().default(false),
@@ -77,6 +81,19 @@ export const registrations = pgTable('registrations', {
   createdAt: ts('created_at').notNull().defaultNow(),
 }, (t) => [primaryKey({ columns: [t.assessmentId, t.userId] }), index('registrations_user_idx').on(t.userId)]);
 
+// 5a. Timed parts of an exam (for example Aptitude 20 min, then Coding 60 min). Optional.
+export const sections = pgTable('sections', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: uuid('assessment_id').notNull().references(() => assessments.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull(),
+  title: text('title').notNull(),
+  durationMinutes: integer('duration_minutes').notNull(),
+  pick: jsonb('pick').$type<Pick>(), // null = every question in the section
+}, (t) => [
+  index('sections_assessment_idx').on(t.assessmentId, t.position),
+  check('sections_duration_check', sql`${t.durationMinutes} BETWEEN 1 AND 600`),
+]);
+
 // 5. Questions belong to one exam. Copying an exam copies its questions.
 export const questions = pgTable('questions', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -92,9 +109,13 @@ export const questions = pgTable('questions', {
   partialMarks: boolean('partial_marks').notNull().default(false),
   timeLimitMs: integer('time_limit_ms').notNull().default(2000),
   memoryLimitMb: integer('memory_limit_mb').notNull().default(256),
+  // NUMERIC: the right number. TEXT: accepted answers, one per line. Never sent to participants.
+  answerKey: text('answer_key').notNull().default(''),
+  tolerance: numeric('tolerance', { precision: 12, scale: 4 }).notNull().default('0'),
+  sectionId: uuid('section_id').references(() => sections.id, { onDelete: 'set null' }),
 }, (t) => [
   index('questions_assessment_idx').on(t.assessmentId, t.position),
-  check('questions_type_check', sql`${t.type} IN ('SINGLE','MULTIPLE','CODING')`),
+  check('questions_type_check', sql`${t.type} IN ('SINGLE','MULTIPLE','NUMERIC','TEXT','CODING')`),
   check('questions_difficulty_check', sql`${t.difficulty} IN ('EASY','MEDIUM','HARD')`),
   check('questions_marks_check', sql`${t.marks} > 0`),
   check('questions_negative_check', sql`${t.negativeMarks} >= 0`),
@@ -125,7 +146,8 @@ export const testCases = pgTable('test_cases', {
 export type Proctoring = Partial<import('../proctoring/rules.js').ProctoringSettings>;
 
 // The paper: this student's question order, and option order for each question.
-export type Paper = { questionId: string; optionIds: string[] }[];
+export type Paper = { questionId: string; optionIds: string[]; section?: number }[];
+export type SectionPlan = { id: string; title: string; durationMinutes: number }[];
 
 // 8. One student taking one exam
 export const attempts = pgTable('attempts', {
@@ -135,6 +157,10 @@ export const attempts = pgTable('attempts', {
   paper: jsonb('paper').$type<Paper>().notNull(),
   startedAt: ts('started_at').notNull().defaultNow(),
   endsAt: ts('ends_at').notNull(), // the only deadline that counts
+  // Exams with sections: the plan, which section is open, and when it closes.
+  sections: jsonb('sections').$type<SectionPlan>().notNull().default([]),
+  currentSection: integer('current_section').notNull().default(0),
+  sectionEndsAt: ts('section_ends_at'),
   submittedAt: ts('submitted_at'),
   submitReason: text('submit_reason', { enum: ['STUDENT', 'TIME_UP', 'ADMIN', 'VIOLATIONS'] }),
   lastSeenAt: ts('last_seen_at').notNull().defaultNow(),
@@ -169,6 +195,7 @@ export const answers = pgTable('answers', {
   questionId: uuid('question_id').notNull().references(() => questions.id, { onDelete: 'cascade' }),
   selectedOptions: uuid('selected_options').array(),
   code: text('code'),
+  textAnswer: text('text_answer'), // NUMERIC and TEXT questions
   language: text('language', { enum: LANGUAGES }),
   forReview: boolean('for_review').notNull().default(false),
   version: bigint('version', { mode: 'number' }).notNull(), // an older save can never replace a newer one
@@ -177,6 +204,7 @@ export const answers = pgTable('answers', {
 }, (t) => [
   primaryKey({ columns: [t.attemptId, t.questionId] }),
   check('answers_code_size', sql`octet_length(${t.code}) <= 65536`),
+  check('answers_text_size', sql`length(${t.textAnswer}) <= 2000`),
 ]);
 
 // 10. Code sent to the judge. This table is also the queue.
