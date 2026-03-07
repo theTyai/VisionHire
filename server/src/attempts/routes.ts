@@ -9,7 +9,7 @@ import { HttpError, conflict, idParam, notFound, parse } from '../lib/http.js';
 import { limitPerUser } from '../lib/rate-limit.js';
 import { toNum } from '../lib/util.js';
 import { optionsFor, testsFor } from '../questions/load.js';
-import { finalizeAttempt } from './finalize.js';
+import { advanceSection, finalizeAttempt } from './finalize.js';
 import { CLIENT_EVENTS, settingsOf } from '../proctoring/rules.js';
 import { noteIp, recordEvents, serverEvent } from '../proctoring/events.js';
 
@@ -51,7 +51,7 @@ attemptsRouter.post('/:id/open', async (req, res) => {
     const q = qs.find((x) => x.id === p.questionId)!;
     const byId = new Map((opts.get(q.id) ?? []).map((o) => [o.id, o]));
     return {
-      id: q.id, n: i + 1, type: q.type, title: q.title, bodyMd: q.bodyMd, topic: q.topic,
+      id: q.id, n: i + 1, type: q.type, section: p.section ?? 0, title: q.title, bodyMd: q.bodyMd, topic: q.topic,
       marks: toNum(q.marks), negativeMarks: toNum(q.negativeMarks), partialMarks: q.partialMarks,
       timeLimitMs: q.timeLimitMs, memoryLimitMb: q.memoryLimitMb,
       // Never is_correct, and only sample tests.
@@ -62,12 +62,15 @@ attemptsRouter.post('/:id/open', async (req, res) => {
   res.json({
     serverNow: new Date(),
     graceSeconds: config.SAVE_GRACE_SECONDS,
-    attempt: { id: t.id, deviceNo, endsAt: t.endsAt, startedAt: t.startedAt, submittedAt: t.submittedAt, submitReason: t.submitReason },
+    attempt: {
+      id: t.id, deviceNo, endsAt: t.endsAt, startedAt: t.startedAt, submittedAt: t.submittedAt, submitReason: t.submitReason,
+      sections: t.sections, currentSection: t.currentSection, sectionEndsAt: t.sectionEndsAt,
+    },
     assessment: { id: a.id, title: a.title, durationMinutes: a.durationMinutes, proctoring: settingsOf(a.proctoring) },
     user: { name: req.user!.name, scholarNo: req.user!.scholarNo },
     paper,
     answers: saved.map((s) => ({
-      questionId: s.questionId, selected: s.selectedOptions ?? [], code: s.code, language: s.language,
+      questionId: s.questionId, selected: s.selectedOptions ?? [], code: s.code, language: s.language, text: s.textAnswer,
       forReview: s.forReview, version: s.version,
     })),
   });
@@ -83,6 +86,7 @@ attemptsRouter.get('/:id/state', async (req, res) => {
   await noteIp(t, req.ip);
   res.json({
     serverNow: new Date(), endsAt: t.endsAt, submittedAt: t.submittedAt, deviceNo: t.deviceNo, submitReason: t.submitReason,
+    currentSection: t.currentSection, sectionEndsAt: t.sectionEndsAt,
     adminMessage: t.adminMessage, adminMessageAt: t.adminMessageAt,
   });
 });
@@ -93,6 +97,7 @@ const saveBody = z.object({
   version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   selected: z.array(z.string().uuid()).max(10).optional(),
   code: z.string().max(65536).optional(),
+  text: z.string().max(2000).optional(),
   language: z.enum(LANGUAGES).optional(),
   forReview: z.boolean().default(false),
 }).strict();
@@ -111,10 +116,12 @@ attemptsRouter.put('/:id/answers/:questionId', saveLimit, async (req, res) => {
 
   const result = await db.transaction(async (tx) => {
     const { rows } = await tx.execute<{
-      paper: { questionId: string; optionIds: string[] }[]; submitted_at: Date | null; device_no: number; open: boolean;
+      paper: { questionId: string; optionIds: string[]; section?: number }[]; submitted_at: Date | null; device_no: number; open: boolean;
+      current_section: number; section_open: boolean;
     }>(sql`
-      SELECT paper, submitted_at, device_no,
-             clock_timestamp() < ends_at + make_interval(secs => ${config.SAVE_GRACE_SECONDS}) AS open
+      SELECT paper, submitted_at, device_no, current_section,
+             clock_timestamp() < ends_at + make_interval(secs => ${config.SAVE_GRACE_SECONDS}) AS open,
+             (section_ends_at IS NULL OR clock_timestamp() < section_ends_at + make_interval(secs => ${config.SAVE_GRACE_SECONDS})) AS section_open
       FROM attempts WHERE id = ${attemptId} AND user_id = ${req.user!.id} FOR SHARE`);
     const t = rows[0];
     if (!t) throw notFound('That attempt');
@@ -123,15 +130,17 @@ attemptsRouter.put('/:id/answers/:questionId', saveLimit, async (req, res) => {
     if (t.device_no !== body.device) throw replacedError();
     const entry = t.paper.find((p) => p.questionId === questionId);
     if (!entry) throw notFound('That question');
+    // Sections: only the open section's questions can be answered, and only while its time lasts.
+    if ((entry.section ?? 0) !== t.current_section || !t.section_open) throw conflict('SECTION_CLOSED', 'This section is closed.');
     const selected = body.selected ?? [];
     if (selected.some((o) => !entry.optionIds.includes(o))) throw new HttpError(400, 'BAD_OPTION', 'That choice is not part of this question.');
 
     const saved = await tx.execute<{ version: string }>(sql`
-      INSERT INTO answers (attempt_id, question_id, selected_options, code, language, for_review, version, saved_at)
+      INSERT INTO answers (attempt_id, question_id, selected_options, code, text_answer, language, for_review, version, saved_at)
       VALUES (${attemptId}, ${questionId}, ${selected.length ? sql`ARRAY[${sql.join(selected.map((o) => sql`${o}`), sql`, `)}]::uuid[]` : sql`NULL`},
-              ${body.code ?? null}, ${body.language ?? null}, ${body.forReview}, ${body.version}, clock_timestamp())
+              ${body.code ?? null}, ${body.text ?? null}, ${body.language ?? null}, ${body.forReview}, ${body.version}, clock_timestamp())
       ON CONFLICT (attempt_id, question_id) DO UPDATE SET
-        selected_options = excluded.selected_options, code = excluded.code, language = excluded.language,
+        selected_options = excluded.selected_options, code = excluded.code, text_answer = excluded.text_answer, language = excluded.language,
         for_review = excluded.for_review, version = excluded.version, saved_at = excluded.saved_at
       WHERE answers.version < excluded.version
       RETURNING version`);
@@ -170,6 +179,21 @@ attemptsRouter.post('/:id/events', limitPerUser(120, 60_000, 'events'), async (r
   res.json({ warning: r?.warning ?? null, submitted: r?.submitted ?? false });
 });
 
+/**
+ * Moves to the next section (the student pressed "Next section", or the section's time ran out).
+ * `from` is the section the screen thinks is open, so a double click or a retry moves only once.
+ */
+attemptsRouter.post('/:id/next-section', async (req, res) => {
+  const t = await ownAttempt(idParam(req), req.user!.id);
+  const body = parse(z.object({ device: z.number().int().positive(), from: z.number().int().min(0) }).strict(), req.body);
+  if (t.submittedAt) throw closedError();
+  if (t.deviceNo !== body.device) throw replacedError();
+  if (!t.sections.length) throw conflict('NO_SECTIONS', 'This exam has no sections.');
+  if (body.from === t.currentSection) await advanceSection(t.id, t.currentSection);
+  const [after] = await db.select().from(attempts).where(eq(attempts.id, t.id));
+  res.json({ currentSection: after.currentSection, sectionEndsAt: after.sectionEndsAt, submittedAt: after.submittedAt, submitReason: after.submitReason });
+});
+
 attemptsRouter.post('/:id/submit', async (req, res) => {
   const t = await ownAttempt(idParam(req), req.user!.id);
   const { device } = parse(z.object({ device: z.number().int().positive() }).strict(), req.body);
@@ -200,7 +224,11 @@ function codeRoute(sampleOnly: boolean) {
     if (Date.now() > t.endsAt.getTime() + config.SAVE_GRACE_SECONDS * 1000) {
       throw conflict('DEADLINE_PASSED', 'Time is up for this exam.');
     }
-    if (!t.paper.some((p) => p.questionId === questionId)) throw notFound('That question');
+    const entry = t.paper.find((p) => p.questionId === questionId);
+    if (!entry) throw notFound('That question');
+    if ((entry.section ?? 0) !== t.currentSection || (t.sectionEndsAt && Date.now() > t.sectionEndsAt.getTime() + config.SAVE_GRACE_SECONDS * 1000)) {
+      throw conflict('SECTION_CLOSED', 'This section is closed.');
+    }
     const [q] = await db.select({ type: questions.type }).from(questions).where(eq(questions.id, questionId));
     if (q?.type !== 'CODING') throw notFound('That question');
 
