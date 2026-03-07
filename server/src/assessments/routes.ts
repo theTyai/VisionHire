@@ -3,10 +3,11 @@ import { Router } from 'express';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client.js';
-import { assessments, attempts, questions, registrations, type Paper } from '../db/schema.js';
+import { assessments, attempts, questions, registrations, sections } from '../db/schema.js';
+import { buildPaper, questionsPerStudent } from './paper.js';
 import { HttpError, conflict, idParam, notFound, parse } from '../lib/http.js';
 import { settingsOf } from '../proctoring/rules.js';
-import { shuffle, toNum } from '../lib/util.js';
+import { toNum } from '../lib/util.js';
 import { phaseOf } from './phase.js';
 import { optionsFor } from '../questions/load.js';
 
@@ -71,8 +72,12 @@ assessmentsRouter.post('/join', async (req, res) => {
 
 assessmentsRouter.get('/:id', async (req, res) => {
   const a = await registeredAssessment(idParam(req), req.user!.id);
-  const qs = await db.select({ type: questions.type, marks: questions.marks, negative: questions.negativeMarks })
+  const qs = await db.select({ type: questions.type, marks: questions.marks, negative: questions.negativeMarks, id: questions.id,
+    difficulty: questions.difficulty, sectionId: questions.sectionId, position: questions.position })
     .from(questions).where(eq(questions.assessmentId, a.id));
+  const secs = await db.select().from(sections).where(eq(sections.assessmentId, a.id)).orderBy(asc(sections.position));
+  const perStudent = questionsPerStudent(qs, secs, a.pick);
+  const avgMarks = qs.length ? qs.reduce((s, q) => s + toNum(q.marks), 0) / qs.length : 0;
   const [t] = await db.select().from(attempts).where(and(eq(attempts.assessmentId, a.id), eq(attempts.userId, req.user!.id)));
   const count = (type: string) => qs.filter((q) => q.type === type).length;
   res.json({
@@ -81,8 +86,10 @@ assessmentsRouter.get('/:id', async (req, res) => {
       id: a.id, title: a.title, instructionsMd: a.instructionsMd, startsAt: a.startsAt, endsAt: a.endsAt,
       durationMinutes: a.durationMinutes, phase: phaseOf(a), resultsPublished: a.resultsPublished,
       proctoring: settingsOf(a.proctoring),
-      questionCount: qs.length, single: count('SINGLE'), multiple: count('MULTIPLE'), coding: count('CODING'),
-      totalMarks: qs.reduce((s, q) => s + toNum(q.marks), 0),
+      questionCount: perStudent, single: count('SINGLE'), multiple: count('MULTIPLE'), coding: count('CODING'),
+      typed: count('NUMERIC') + count('TEXT'), randomPick: perStudent < qs.length,
+      totalMarks: perStudent < qs.length ? Math.round(avgMarks * perStudent) : qs.reduce((s, q) => s + toNum(q.marks), 0),
+      sections: secs.map((s) => ({ title: s.title, durationMinutes: s.durationMinutes })),
       negativeMarking: qs.some((q) => toNum(q.negative) > 0),
     },
     attempt: attemptSummary(t ?? null),
@@ -100,21 +107,20 @@ assessmentsRouter.post('/:id/start', async (req, res) => {
   if (phase === 'UPCOMING') throw conflict('NOT_STARTED_YET', 'This exam has not started yet.');
   if (phase !== 'LIVE') throw conflict('ASSESSMENT_CLOSED', 'This exam is closed.');
 
-  // Build this student's paper: question order, and option order inside each question.
-  const qs = await db.select({ id: questions.id, type: questions.type }).from(questions)
-    .where(eq(questions.assessmentId, a.id)).orderBy(asc(questions.position));
+  // Build this student's paper: which questions (a random pick, if set), their order, and option order.
+  const qs = await db.select({ id: questions.id, difficulty: questions.difficulty, sectionId: questions.sectionId, position: questions.position })
+    .from(questions).where(eq(questions.assessmentId, a.id)).orderBy(asc(questions.position));
+  const secs = await db.select().from(sections).where(eq(sections.assessmentId, a.id));
   const opts = await optionsFor(qs.map((q) => q.id));
-  const ordered = a.shuffleQuestions ? shuffle(qs) : qs;
-  const paper: Paper = ordered.map((q) => {
-    const ids = (opts.get(q.id) ?? []).map((o) => o.id);
-    return { questionId: q.id, optionIds: a.shuffleOptions ? shuffle(ids) : ids };
-  });
+  const { paper, plan } = buildPaper(a, qs, secs, new Map([...opts].map(([k, v]) => [k, v.map((o) => o.id)])));
 
   // The database clock decides the end: start + duration, but never after the exam closes (decision D3).
   // ON CONFLICT DO NOTHING: if Start is double-clicked, the second click finds the first attempt.
   const [created] = await db.insert(attempts).values({
-    assessmentId: a.id, userId, paper,
+    assessmentId: a.id, userId, paper, sections: plan,
     endsAt: sql`least(now() + make_interval(mins => ${a.durationMinutes}), ${a.endsAt})`,
+    // The first section closes after its own time (never after the exam itself).
+    sectionEndsAt: plan.length ? sql`least(now() + make_interval(mins => ${plan[0].durationMinutes}), now() + make_interval(mins => ${a.durationMinutes}), ${a.endsAt})` : null,
   }).onConflictDoNothing().returning({ id: attempts.id });
   if (created) return res.status(201).json({ attemptId: created.id });
   const [again] = await db.select({ id: attempts.id }).from(attempts)
