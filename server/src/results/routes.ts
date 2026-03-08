@@ -66,6 +66,9 @@ resultsRouter.get('/:id/result', async (req, res) => {
           bodyMd: o!.bodyMd, isCorrect: o!.isCorrect, picked: (s?.selectedOptions ?? []).includes(o!.id),
         })),
         tests: q.type === 'CODING' ? { passed: b?.passed ?? 0, total: b?.total ?? 0 } : null,
+        typed: q.type === 'NUMERIC' || q.type === 'TEXT'
+          ? { yours: s?.textAnswer ?? '', correct: q.type === 'NUMERIC' ? (toNum(q.tolerance) ? `${q.answerKey} (± ${toNum(q.tolerance)})` : q.answerKey) : q.answerKey.split('\n')[0] }
+          : null,
       };
     }),
   });

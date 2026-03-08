@@ -36,7 +36,7 @@ adminMonitorRouter.get('/assessments/:id/live', async (req, res) => {
     fullscreenExits: attempts.fullscreenExits, pastes: attempts.pastes, integrityScore: attempts.integrityScore,
     disqualified: attempts.disqualified, ip: attempts.ip,
     answered: sql<number>`(SELECT count(*)::int FROM answers x WHERE x.attempt_id = ${attempts.id}
-      AND (cardinality(x.selected_options) > 0 OR length(coalesce(x.code, '')) > 0))`,
+      AND (cardinality(x.selected_options) > 0 OR length(coalesce(x.code, '')) > 0 OR length(coalesce(x.text_answer, '')) > 0))`,
   }).from(registrations)
     .innerJoin(users, eq(users.id, registrations.userId))
     .leftJoin(attempts, and(eq(attempts.assessmentId, a.id), eq(attempts.userId, users.id)))
@@ -74,7 +74,10 @@ adminMonitorRouter.post('/assessments/:id/extend', async (req, res) => {
   }).strict(), req.body);
   const changed = await db.transaction(async (tx) => {
     const rows = await tx.update(attempts)
-      .set({ endsAt: sql`${attempts.endsAt} + make_interval(mins => ${body.minutes})` })
+      .set({
+        endsAt: sql`${attempts.endsAt} + make_interval(mins => ${body.minutes})`,
+        sectionEndsAt: sql`${attempts.sectionEndsAt} + make_interval(mins => ${body.minutes})`,
+      })
       .where(and(
         eq(attempts.assessmentId, a.id), sql`${attempts.submittedAt} IS NULL`,
         body.userIds?.length ? inArray(attempts.userId, body.userIds) : undefined,
@@ -114,6 +117,8 @@ adminMonitorRouter.post('/attempts/:id/reopen', async (req, res) => {
     await tx.update(attempts).set({
       submittedAt: null, submitReason: null, score: null, scoredAt: null,
       endsAt: sql`greatest(clock_timestamp(), ${attempts.startedAt} + interval '1 second') + make_interval(mins => ${minutes})`,
+      // With sections, the reopened student continues in the section they were in, with the same minutes.
+      sectionEndsAt: sql`CASE WHEN ${attempts.sectionEndsAt} IS NULL THEN NULL ELSE clock_timestamp() + make_interval(mins => ${minutes}) END`,
     }).where(eq(attempts.id, id));
     await tx.update(assessments).set({ endsAt: sql`greatest(${assessments.endsAt}, clock_timestamp() + make_interval(mins => ${minutes}))` })
       .where(eq(assessments.id, t.assessmentId));

@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type Tx } from '../db/client.js';
-import { assessments, attempts, options, questions, registrations, testCases } from '../db/schema.js';
+import { assessments, attempts, options, questions, registrations, sections, testCases } from '../db/schema.js';
 import { logAdmin } from '../lib/audit.js';
 import { HttpError, badRequest, conflict, idParam, notFound, parse } from '../lib/http.js';
 import { makeCode, money, toNum } from '../lib/util.js';
@@ -14,6 +14,12 @@ import { PRESETS, proctoringSettings } from '../proctoring/rules.js';
 import { questionInput, questionProblems, type QuestionInput } from '../questions/input.js';
 
 export const adminAssessmentsRouter = Router();
+
+const pickInput = z.object({
+  EASY: z.number().int().min(0).max(500).optional(),
+  MEDIUM: z.number().int().min(0).max(500).optional(),
+  HARD: z.number().int().min(0).max(500).optional(),
+}).strict();
 
 const settings = z.object({
   title: z.string().trim().min(3, 'Give the exam a title.').max(150),
@@ -27,6 +33,7 @@ const settings = z.object({
   shuffleQuestions: z.boolean().default(true),
   shuffleOptions: z.boolean().default(true),
   proctoring: proctoringSettings.default(PRESETS.OFF),
+  pick: pickInput.nullable().default(null),
 }).strict().refine((s) => !s.startsAt || !s.endsAt || s.endsAt > s.startsAt, {
   message: 'The exam must close after it opens.', path: ['endsAt'],
 });
@@ -71,12 +78,14 @@ adminAssessmentsRouter.get('/:id', async (req, res) => {
   const qs = await db.select().from(questions).where(eq(questions.assessmentId, a.id)).orderBy(asc(questions.position));
   const ids = qs.map((q) => q.id);
   const [opts, tests] = await Promise.all([optionsFor(ids), testsFor(ids)]);
+  const secs = await db.select().from(sections).where(eq(sections.assessmentId, a.id)).orderBy(asc(sections.position));
   res.json({
     serverNow: new Date(),
     assessment: { ...a, phase: phaseOf(a) },
+    sections: secs,
     attempts: await attemptCount(a.id),
     questions: qs.map((q) => ({
-      ...q, marks: toNum(q.marks), negativeMarks: toNum(q.negativeMarks),
+      ...q, marks: toNum(q.marks), negativeMarks: toNum(q.negativeMarks), tolerance: toNum(q.tolerance),
       options: (opts.get(q.id) ?? []).map((o) => ({ id: o.id, bodyMd: o.bodyMd, isCorrect: o.isCorrect })),
       tests: (tests.get(q.id) ?? []).map((t) => ({ id: t.id, input: t.input, expected: t.expected, isSample: t.isSample, weight: toNum(t.weight) })),
     })),
@@ -112,13 +121,40 @@ export async function publishProblems(id: string): Promise<string[]> {
   const [opts, tests] = await Promise.all([optionsFor(ids), testsFor(ids)]);
   qs.forEach((q, i) => {
     const p = questionProblems({
-      type: q.type,
+      type: q.type, answerKey: q.answerKey,
       options: (opts.get(q.id) ?? []).map((o) => ({ bodyMd: o.bodyMd, isCorrect: o.isCorrect })),
       tests: (tests.get(q.id) ?? []).map((t) => ({ input: t.input, expected: t.expected, isSample: t.isSample, weight: toNum(t.weight) })),
     });
     for (const x of p) problems.push(`Question ${i + 1} (${q.title}) ${x}.`);
   });
+  // Sections: times must fit in the exam, and every question needs a section once sections exist.
+  const secs = await db.select().from(sections).where(eq(sections.assessmentId, id)).orderBy(asc(sections.position));
+  if (secs.length) {
+    const sum = secs.reduce((n, x) => n + x.durationMinutes, 0);
+    if (sum > a.durationMinutes) problems.push(`The section times add up to ${sum} minutes, but the exam lasts ${a.durationMinutes}. Make the exam longer or the sections shorter.`);
+    const loose = qs.filter((q) => !q.sectionId).length;
+    if (loose) problems.push(`${loose} question(s) are not in any section. Put every question in a section.`);
+    for (const sec of secs) {
+      const inSec = qs.filter((q) => q.sectionId === sec.id);
+      if (!inSec.length) problems.push(`Section "${sec.title}" has no questions.`);
+      problems.push(...pickProblems(sec.pick, inSec, `Section "${sec.title}"`));
+    }
+  } else {
+    problems.push(...pickProblems(a.pick, qs, 'The question pool'));
+  }
   return problems;
+}
+
+function pickProblems(pick: Record<string, number | undefined> | null, qs: { difficulty: string }[], where: string): string[] {
+  if (!pick) return [];
+  const out: string[] = [];
+  for (const d of ['EASY', 'MEDIUM', 'HARD'] as const) {
+    const want = pick[d] ?? 0;
+    const have = qs.filter((q) => q.difficulty === d).length;
+    if (want > have) out.push(`${where} picks ${want} ${d.toLowerCase()} question(s) but has only ${have}.`);
+  }
+  if (!Object.values(pick).some((n) => (n ?? 0) > 0)) out.push(`${where} picks 0 questions.`);
+  return out;
 }
 
 adminAssessmentsRouter.get('/:id/checks', async (req, res) => {
@@ -157,12 +193,18 @@ adminAssessmentsRouter.post('/:id/copy', async (req, res) => {
       ...rest, title: `${a.title} (copy)`, joinCode: makeCode(), status: 'DRAFT', startsAt: null, endsAt: null,
       createdBy: req.user!.id,
     }).returning();
+    const secMap = new Map<string, string>();
+    for (const sec of await tx.select().from(sections).where(eq(sections.assessmentId, a.id))) {
+      const { id: sid, assessmentId: _sa, ...srest } = sec;
+      const [ns] = await tx.insert(sections).values({ ...srest, assessmentId: n.id }).returning({ id: sections.id });
+      secMap.set(sid, ns.id);
+    }
     const qs = await tx.select().from(questions).where(eq(questions.assessmentId, a.id));
     const ids = qs.map((q) => q.id);
     const [opts, tests] = await Promise.all([optionsFor(ids), testsFor(ids)]);
     for (const q of qs) {
-      const { id: qid, assessmentId: _a, ...qrest } = q;
-      const [nq] = await tx.insert(questions).values({ ...qrest, assessmentId: n.id }).returning({ id: questions.id });
+      const { id: qid, assessmentId: _a, sectionId, ...qrest } = q;
+      const [nq] = await tx.insert(questions).values({ ...qrest, assessmentId: n.id, sectionId: sectionId ? secMap.get(sectionId) ?? null : null }).returning({ id: questions.id });
       const o = opts.get(qid) ?? [];
       if (o.length) await tx.insert(options).values(o.map(({ id: _i, questionId: _q, ...r }) => ({ ...r, questionId: nq.id })));
       const t = tests.get(qid) ?? [];
@@ -188,7 +230,7 @@ async function writeChildren(tx: Tx, questionId: string, q: QuestionInput, keepO
     }
   } else {
     await tx.delete(options).where(eq(options.questionId, questionId));
-    if (q.type !== 'CODING' && q.options.length) {
+    if ((q.type === 'SINGLE' || q.type === 'MULTIPLE') && q.options.length) {
       await tx.insert(options).values(q.options.map((o, i) => ({ ...o, questionId, position: i + 1 })));
     }
   }
@@ -202,6 +244,7 @@ const questionRow = (q: QuestionInput) => ({
   type: q.type, title: q.title, bodyMd: q.bodyMd, topic: q.topic, difficulty: q.difficulty,
   marks: money(q.marks), negativeMarks: money(q.negativeMarks), partialMarks: q.partialMarks,
   timeLimitMs: q.timeLimitMs, memoryLimitMb: q.memoryLimitMb,
+  answerKey: q.answerKey, tolerance: String(q.tolerance), sectionId: q.sectionId,
 });
 
 async function addQuestions(assessmentId: string, list: QuestionInput[]) {
@@ -288,3 +331,56 @@ adminAssessmentsRouter.post('/:id/questions/import', async (req, res) => {
   res.status(201).json({ count: ids.length, errors: [] });
 });
 
+
+// ---------- Sections ----------
+
+const sectionInput = z.object({
+  title: z.string().trim().min(1, 'Give the section a name.').max(100),
+  durationMinutes: z.coerce.number().int().min(1).max(600),
+  pick: pickInput.nullable().default(null),
+}).strict();
+
+async function noAttempts(id: string) {
+  if ((await attemptCount(id)) > 0) throw conflict('HAS_ATTEMPTS', 'Students have started this exam, so its sections cannot change.');
+}
+
+adminAssessmentsRouter.post('/:id/sections', async (req, res) => {
+  const a = await getAssessment(idParam(req));
+  const body = parse(sectionInput, req.body);
+  await noAttempts(a.id);
+  const [{ max }] = await db.select({ max: sql<number>`coalesce(max(position), 0)::int` }).from(sections).where(eq(sections.assessmentId, a.id));
+  const [row] = await db.insert(sections).values({ ...body, assessmentId: a.id, position: max + 1 }).returning();
+  await logAdmin(req.user!.id, 'section.create', row.id, { assessmentId: a.id });
+  res.status(201).json({ section: row });
+});
+
+adminAssessmentsRouter.put('/:id/sections/:sectionId', async (req, res) => {
+  const a = await getAssessment(idParam(req));
+  const body = parse(sectionInput, req.body);
+  await noAttempts(a.id);
+  const [row] = await db.update(sections).set(body)
+    .where(and(eq(sections.id, idParam(req, 'sectionId')), eq(sections.assessmentId, a.id))).returning();
+  if (!row) throw notFound('That section');
+  res.json({ section: row });
+});
+
+adminAssessmentsRouter.delete('/:id/sections/:sectionId', async (req, res) => {
+  const a = await getAssessment(idParam(req));
+  await noAttempts(a.id);
+  await db.delete(sections).where(and(eq(sections.id, idParam(req, 'sectionId')), eq(sections.assessmentId, a.id)));
+  res.status(204).end();
+});
+
+/** Moves questions into a section (or out of all sections with sectionId null). */
+adminAssessmentsRouter.post('/:id/sections/assign', async (req, res) => {
+  const a = await getAssessment(idParam(req));
+  const body = parse(z.object({ questionIds: z.array(z.string().uuid()).min(1).max(500), sectionId: z.string().uuid().nullable() }).strict(), req.body);
+  await noAttempts(a.id);
+  if (body.sectionId) {
+    const [sec] = await db.select().from(sections).where(and(eq(sections.id, body.sectionId), eq(sections.assessmentId, a.id)));
+    if (!sec) throw notFound('That section');
+  }
+  await db.update(questions).set({ sectionId: body.sectionId })
+    .where(and(eq(questions.assessmentId, a.id), sql`${questions.id} IN (${sql.join(body.questionIds.map((q) => sql`${q}::uuid`), sql`, `)})`));
+  res.status(204).end();
+});
