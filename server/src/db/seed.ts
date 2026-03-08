@@ -2,7 +2,7 @@
 // MCQ, multiple-select and a coding question. Never run this on the real server.
 import { eq } from 'drizzle-orm';
 import { db, pool } from './client.js';
-import { assessments, options, questions, registrations, testCases, users } from './schema.js';
+import { assessments, options, questions, registrations, sections, testCases, users } from './schema.js';
 import { hashPassword } from '../auth/password.js';
 
 if (process.env.NODE_ENV === 'production') {
@@ -65,8 +65,43 @@ if (!existing.length) {
   await db.insert(registrations).values(students.map((s) => ({ assessmentId: a.id, userId: s.id })));
 }
 
+// A second demo: a strict, two-section placement test with typed answers and a random question pool.
+const existing2 = await db.select().from(assessments).where(eq(assessments.joinCode, 'PLACE1'));
+if (!existing2.length) {
+  const now = Date.now();
+  const [a] = await db.insert(assessments).values({
+    joinCode: 'PLACE1', title: 'Placement test (sections demo)', status: 'PUBLISHED',
+    instructionsMd: 'Two timed sections: **Aptitude** first, then **Coding**. You cannot go back to a closed section.',
+    startsAt: new Date(now - 5 * 60_000), endsAt: new Date(now + 3 * 3600_000), durationMinutes: 40, createdBy: admin.id,
+    proctoring: { preset: 'STRICT', trackEvents: true, requireFullscreen: true, blockCopyPaste: true, blockRightClick: true,
+      singleScreen: true, maxTabSwitches: 3, maxAwaySeconds: 60, maxFullscreenExits: 5, webcam: true, faceDetection: true },
+  }).returning();
+  const [apt] = await db.insert(sections).values({ assessmentId: a.id, position: 1, title: 'Aptitude', durationMinutes: 10, pick: { EASY: 2, MEDIUM: 1 } }).returning();
+  const [code] = await db.insert(sections).values({ assessmentId: a.id, position: 2, title: 'Coding', durationMinutes: 30 }).returning();
+  let pos = 1;
+  const typed: [string, string, 'NUMERIC' | 'TEXT', string, 'EASY' | 'MEDIUM', string?][] = [
+    ['Percent', 'A shirt costs ₹800 and is sold at 25% off. What is the price after the discount (in ₹)?', 'NUMERIC', '600', 'EASY'],
+    ['Average speed', 'A car goes 60 km at 30 km/h, then 60 km at 60 km/h. What is its average speed in km/h?', 'NUMERIC', '40', 'MEDIUM'],
+    ['LIFO', 'Name the data structure that is *last in, first out*.', 'TEXT', 'stack\na stack', 'EASY'],
+    ['Binary', 'What is 13 written in binary?', 'TEXT', '1101', 'EASY'],
+    ['Series', 'Next number: 2, 6, 12, 20, 30, ?', 'NUMERIC', '42', 'MEDIUM'],
+  ];
+  for (const [title, body, type, key, difficulty] of typed) {
+    await db.insert(questions).values({ assessmentId: a.id, sectionId: apt.id, type, position: pos++, title, bodyMd: body, marks: '4', negativeMarks: '1', answerKey: key, difficulty });
+  }
+  const [c] = await db.insert(questions).values({
+    assessmentId: a.id, sectionId: code.id, type: 'CODING', position: pos++, title: 'Reverse a string', marks: '20',
+    bodyMd: 'Read one line and print it reversed.',
+  }).returning();
+  await db.insert(testCases).values([
+    { questionId: c.id, position: 1, isSample: true, input: 'abc\n', expected: 'cba\n' },
+    { questionId: c.id, position: 2, isSample: false, input: 'vision club\n', expected: 'bulc noisiv\n' },
+  ]);
+  await db.insert(registrations).values(students.map((s) => ({ assessmentId: a.id, userId: s.id })));
+}
+
 console.log('Demo data ready.');
 console.log('  Admin:    admin@visionclub.local / password123');
 console.log('  Students: student1@visionclub.local ... student5@visionclub.local / password123');
-console.log('  Exam join code: DEMO24');
+console.log('  Exam join codes: DEMO24 (practice round), PLACE1 (strict, with sections)');
 await pool.end();
