@@ -11,7 +11,7 @@ import { ApiError, get, post, put, serverNow } from '../../lib/api';
 import type { Language, OpenAttempt, PaperQuestion } from '../../lib/types';
 import { isStarter } from './starters';
 
-export type Answer = { selected: string[]; code: string | null; language: Language | null; forReview: boolean; version: number };
+export type Answer = { selected: string[]; code: string | null; text: string | null; language: Language | null; forReview: boolean; version: number };
 export type SaveStatus = 'saved' | 'saving' | 'offline';
 export type Ending = null | { reason: 'STUDENT' | 'TIME_UP' | 'ADMIN' | 'CLOSED' | 'VIOLATIONS'; why?: string };
 export type AdminMessage = { text: string; at: string } | null;
@@ -35,6 +35,10 @@ type Engine = {
   /** The server closed the exam (for example for breaking the rules). */
   endNow: (reason: NonNullable<Ending>['reason'], why?: string) => void;
   adminMessage: AdminMessage;
+  /** Sections: which one is open (0-based), and when it closes (ms). null = no sections. */
+  section: { current: number; endsAt: number } | null;
+  /** Closes the open section and moves to the next one (or submits after the last). */
+  nextSection: () => Promise<void>;
 };
 
 const Ctx = createContext<Engine | null>(null);
@@ -66,7 +70,12 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
   const sending = useRef(false);
   const timers = useRef<Record<string, number>>({});
   const stopped = useRef(!!initial.attempt.submittedAt);
+  const checkRef = useRef<(() => Promise<void>) | null>(null);
   const [adminMessage, setAdminMessage] = useState<AdminMessage>(null);
+  const hasSections = initial.attempt.sections.length > 0;
+  const [section, setSection] = useState(() => hasSections ? { current: initial.attempt.currentSection, endsAt: Date.parse(initial.attempt.sectionEndsAt ?? initial.attempt.endsAt) } : null);
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
 
   const persist = useCallback(() => {
     const n = Object.keys(pending.current).length;
@@ -86,6 +95,7 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
       return 'stop';
     }
     if (e.status === 0 || e.status >= 500 || e.status === 429) return 'retry';
+    if (e.code === 'SECTION_CLOSED') return 'drop'; // the heartbeat brings the new section
     return 'drop'; // a request the server will never accept; keep going with the rest
   }, []);
 
@@ -101,7 +111,7 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
         try {
           const r = await put<{ version: number; stale: boolean }>(`/attempts/${attemptId}/answers/${qid}`, {
             device: device.current, version: ans.version, selected: ans.selected,
-            code: ans.code ?? undefined, language: ans.language ?? undefined, forReview: ans.forReview,
+            code: ans.code ?? undefined, text: ans.text ?? undefined, language: ans.language ?? undefined, forReview: ans.forReview,
           });
           // Only remove it if nothing newer was typed while this one was on its way.
           if (pending.current[qid]?.version === ans.version || r.stale) delete pending.current[qid];
@@ -124,7 +134,7 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
 
   const setAnswer = useCallback<Engine['setAnswer']>((qid, change, opts) => {
     if (stopped.current) return;
-    const base = answersRef.current[qid] ?? { selected: [], code: null, language: null, forReview: false, version: 0 };
+    const base = answersRef.current[qid] ?? { selected: [], code: null, text: null, language: null, forReview: false, version: 0 };
     const next = { ...base, ...change, version: nextVersion() };
     pending.current[qid] = next;
     answersRef.current = { ...answersRef.current, [qid]: next };
@@ -156,7 +166,8 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
     if (ended) return;
     const check = async () => {
       try {
-        const s = await get<{ endsAt: string; submittedAt: string | null; deviceNo: number; submitReason: string | null; adminMessage: string | null; adminMessageAt: string | null }>(`/attempts/${attemptId}/state`);
+        const s = await get<{ endsAt: string; submittedAt: string | null; deviceNo: number; submitReason: string | null; adminMessage: string | null; adminMessageAt: string | null; currentSection: number; sectionEndsAt: string | null }>(`/attempts/${attemptId}/state`);
+        if (s.sectionEndsAt) setSection({ current: s.currentSection, endsAt: Date.parse(s.sectionEndsAt) });
         if (s.adminMessage && s.adminMessageAt) setAdminMessage((m) => (m?.at === s.adminMessageAt ? m : { text: s.adminMessage!, at: s.adminMessageAt! }));
         const newEnd = Date.parse(s.endsAt);
         setEndsAt((old) => {
@@ -167,22 +178,56 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
         if (s.submittedAt) { stopped.current = true; setEnded({ reason: (s.submitReason as 'ADMIN') ?? 'CLOSED' }); }
       } catch { /* offline: the save indicator already says so */ }
     };
+    checkRef.current = check;
     const t = setInterval(check, 15_000);
     return () => clearInterval(t);
   }, [attemptId, ended]);
 
+  const nextSection = useCallback(async () => {
+    const cur = sectionRef.current;
+    if (!cur) return;
+    await flush();
+    try {
+      const r = await post<{ currentSection: number; sectionEndsAt: string | null; submittedAt: string | null; submitReason: string | null }>(
+        `/attempts/${attemptId}/next-section`, { device: device.current, from: cur.current });
+      if (r.submittedAt) {
+        stopped.current = true;
+        localStorage.removeItem(storeKey(attemptId));
+        setEnded({ reason: (r.submitReason as 'STUDENT') ?? 'STUDENT' });
+      } else if (r.sectionEndsAt) {
+        setSection({ current: r.currentSection, endsAt: Date.parse(r.sectionEndsAt) });
+      }
+    } catch (e) {
+      if (handleError(e) === 'retry') throw e;
+    }
+  }, [attemptId, flush, handleError]);
+
+  // A section's time ran out: send what is left, then move on (the server does the same by itself).
+  useEffect(() => {
+    if (ended || !section) return;
+    const isLast = section.current >= data.attempt.sections.length - 1;
+    if (isLast) return; // the last section ends with the exam timer below
+    const t = setInterval(() => {
+      if (serverNow() < section.endsAt) return;
+      clearInterval(t);
+      nextSection().catch(() => checkRef.current?.());
+    }, 500);
+    return () => clearInterval(t);
+  }, [section, ended, nextSection, data.attempt.sections.length]);
+
   // When time is up: send what is left (the server allows a few seconds of grace), then wait for the server to close it.
   useEffect(() => {
     if (ended) return;
+    const lastSectionEnd = section && section.current >= data.attempt.sections.length - 1 ? section.endsAt : Infinity;
     const t = setInterval(async () => {
-      if (serverNow() < endsAt) return;
+      if (serverNow() < Math.min(endsAt, lastSectionEnd)) return;
       clearInterval(t);
       await flush();
       stopped.current = true;
       setEnded({ reason: 'TIME_UP' });
     }, 500);
     return () => clearInterval(t);
-  }, [endsAt, ended, flush]);
+  }, [endsAt, ended, flush, section, data.attempt.sections.length]);
 
   // Warn before closing the tab while answers are still unsent.
   useEffect(() => {
@@ -208,6 +253,7 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
     device.current = fresh.attempt.deviceNo;
     setData(fresh);
     setEndsAt(Date.parse(fresh.attempt.endsAt));
+    if (fresh.attempt.sectionEndsAt) setSection({ current: fresh.attempt.currentSection, endsAt: Date.parse(fresh.attempt.sectionEndsAt) });
     // Keep anything typed here that the server has not seen; it outranks the server's copy by version.
     setAnswers({ ...buildAnswers(fresh), ...pending.current });
     setReplaced(false);
@@ -222,15 +268,15 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
 
   const value = useMemo<Engine>(() => ({
     data, paper: data.paper, answers, status, pendingCount, endsAt, replaced, ended, extendedBy,
-    setAnswer, flush, finish, takeOver, device: getDevice, endNow, adminMessage,
-  }), [data, answers, status, pendingCount, endsAt, replaced, ended, extendedBy, setAnswer, flush, finish, takeOver, getDevice, endNow, adminMessage]);
+    setAnswer, flush, finish, takeOver, device: getDevice, endNow, adminMessage, section, nextSection,
+  }), [data, answers, status, pendingCount, endsAt, replaced, ended, extendedBy, setAnswer, flush, finish, takeOver, getDevice, endNow, adminMessage, section, nextSection]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
 function buildAnswers(d: OpenAttempt): Record<string, Answer> {
   const out: Record<string, Answer> = {};
   for (const a of d.answers) {
-    out[a.questionId] = { selected: a.selected, code: a.code, language: a.language, forReview: a.forReview, version: a.version };
+    out[a.questionId] = { selected: a.selected, code: a.code, text: a.text ?? null, language: a.language, forReview: a.forReview, version: a.version };
     lastVersion = Math.max(lastVersion, a.version);
   }
   // Unsent answers from before a refresh win if they are newer.
@@ -258,4 +304,4 @@ function loadPending(d: OpenAttempt): Record<string, Answer> {
 }
 
 export const isAnswered = (q: PaperQuestion, a?: Answer) =>
-  !!a && (q.type === 'CODING' ? !isStarter(a.code) : a.selected.length > 0);
+  !!a && (q.type === 'CODING' ? !isStarter(a.code) : q.type === 'NUMERIC' || q.type === 'TEXT' ? !!a.text?.trim() : a.selected.length > 0);

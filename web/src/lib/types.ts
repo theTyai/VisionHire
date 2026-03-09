@@ -2,7 +2,7 @@ import type { ProctoringSettings } from './proctoring';
 export type Role = 'ADMIN' | 'PARTICIPANT';
 export type User = { id: string; email: string; name: string; role: Role; scholarNo: string | null; mustChangePassword: boolean };
 export type Phase = 'DRAFT' | 'CANCELLED' | 'ARCHIVED' | 'UPCOMING' | 'LIVE' | 'ENDED';
-export type QuestionType = 'SINGLE' | 'MULTIPLE' | 'CODING';
+export type QuestionType = 'SINGLE' | 'MULTIPLE' | 'NUMERIC' | 'TEXT' | 'CODING';
 export type Language = 'C' | 'CPP' | 'JAVA' | 'PYTHON';
 export const LANGUAGE_NAMES: Record<Language, string> = { C: 'C', CPP: 'C++', JAVA: 'Java', PYTHON: 'Python' };
 
@@ -14,19 +14,23 @@ export type ParticipantAssessment = {
 };
 
 export type PaperQuestion = {
-  id: string; n: number; type: QuestionType; title: string; bodyMd: string; topic: string;
+  id: string; n: number; type: QuestionType; section: number; title: string; bodyMd: string; topic: string;
   marks: number; negativeMarks: number; partialMarks: boolean; timeLimitMs: number; memoryLimitMb: number;
   options: { id: string; bodyMd: string }[];
   samples: { input: string; expected: string }[];
 };
 
 export type SavedAnswer = {
-  questionId: string; selected: string[]; code: string | null; language: Language | null; forReview: boolean; version: number;
+  questionId: string; selected: string[]; code: string | null; text: string | null; language: Language | null; forReview: boolean; version: number;
 };
+export type SectionPlan = { id: string; title: string; durationMinutes: number }[];
 
 export type OpenAttempt = {
   serverNow: string; graceSeconds: number;
-  attempt: { id: string; deviceNo: number; endsAt: string; startedAt: string; submittedAt: string | null; submitReason: string | null };
+  attempt: {
+    id: string; deviceNo: number; endsAt: string; startedAt: string; submittedAt: string | null; submitReason: string | null;
+    sections: SectionPlan; currentSection: number; sectionEndsAt: string | null;
+  };
   assessment: { id: string; title: string; durationMinutes: number; proctoring: ProctoringSettings };
   user: { name: string; scholarNo: string | null };
   paper: PaperQuestion[];

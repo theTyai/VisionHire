@@ -1,7 +1,7 @@
 // The exam screen. 300 people spend most of their time here, so it is calm, large and clear:
 // the answer sheet on the left (filled bubbles show every answer at a glance), the question in the middle,
 // and in the top bar only what matters: is everything saved, and how much time is left.
-import { lazy, useEffect, useMemo, useState } from 'react';
+import { lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { post } from '../../lib/api';
@@ -38,9 +38,12 @@ export function ExamPage() {
 
 /** Top bar shared by the exam and coding screens. */
 export function ExamBar({ onFinish }: { onFinish: () => void }) {
-  const { data, status, pendingCount, endsAt } = useExam();
+  const { data, status, pendingCount, endsAt, section } = useExam();
   const now = useNow(250);
-  const left = Math.max(0, (endsAt - now) / 1000);
+  const examLeft = Math.max(0, (endsAt - now) / 1000);
+  const left = section ? Math.max(0, (Math.min(section.endsAt, endsAt) - now) / 1000) : examLeft;
+  const plan = data.attempt.sections;
+  const lastSection = !section || section.current >= plan.length - 1;
   const late = left <= 300;
   const total = data.assessment.durationMinutes * 60;
   const startedAt = Date.parse(data.attempt.startedAt);
@@ -65,11 +68,11 @@ export function ExamBar({ onFinish }: { onFinish: () => void }) {
             <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7.5" fill="none" stroke="currentColor" strokeWidth="2" /><path d={save.icon} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
             <span>{save.text}</span>
           </div>
-          <div className={`flex items-baseline gap-2.5 rounded-md px-3.5 py-1 ${late ? 'bg-amber' : 'bg-paper'}`} role="timer" aria-label={`${minutesWords(left)} left`}>
-            <span className="text-sm font-medium">Time left</span>
+          <div className={`flex items-baseline gap-2.5 rounded-md px-3.5 py-1 ${late ? 'bg-amber' : 'bg-paper'}`} role="timer" aria-label={`${minutesWords(left)} left${section ? ' in this section' : ''}`}>
+            <span className="text-sm font-medium">{section ? `${plan[section.current]?.title ?? 'Section'} left` : 'Time left'}</span>
             <span className="narrow nums text-[30px] leading-tight font-bold">{clock(left)}</span>
           </div>
-          <Button variant="dark" onClick={onFinish}>Finish exam</Button>
+          <Button variant="dark" onClick={onFinish}>{lastSection ? 'Finish exam' : 'Next section'}</Button>
         </div>
       </header>
       <div aria-hidden="true" className="relative h-2.5 overflow-hidden border-b border-line bg-white">
@@ -83,11 +86,17 @@ export function ExamBar({ onFinish }: { onFinish: () => void }) {
 }
 
 function Banner({ left }: { left: number }) {
-  const { status, extendedBy } = useExam();
+  const { status, extendedBy, section, data } = useExam();
   const [hideExtended, setHideExtended] = useState(false);
   useEffect(() => setHideExtended(false), [extendedBy]);
+  const [movedTo, setMovedTo] = useState<number | null>(null);
+  const first = useRef(section?.current);
+  useEffect(() => {
+    if (section && section.current !== first.current) { setMovedTo(section.current); first.current = section.current; }
+  }, [section]);
   let b: { bg: string; title: string; text: string } | null = null;
-  if (status === 'offline') b = { bg: 'bg-danger-soft', title: 'You are offline.', text: 'Keep going. Your answers are kept on this device and will be sent when the connection returns. The timer is still running.' };
+  if (movedTo != null && section?.current === movedTo && left > 300) b = { bg: 'bg-soft', title: `Now in ${data.attempt.sections[movedTo]?.title}.`, text: 'The previous section is closed. The clock shows this section\'s time.' };
+  else if (status === 'offline') b = { bg: 'bg-danger-soft', title: 'You are offline.', text: 'Keep going. Your answers are kept on this device and will be sent when the connection returns. The timer is still running.' };
   else if (left <= 300 && left > 0) b = { bg: 'bg-amber-soft', title: 'Less than 5 minutes left.', text: 'Your exam is submitted by itself when time runs out. You do not need to press anything.' };
   else if (extendedBy > 0 && !hideExtended) b = { bg: 'bg-soft', title: `${extendedBy} minutes added.`, text: 'The clock above is already updated.' };
   if (!b) return null;
@@ -95,16 +104,21 @@ function Banner({ left }: { left: number }) {
     <div role="status" className={`flex items-center justify-between gap-3 px-7 py-3 font-medium ${b.bg}`}>
       <span><strong>{b.title}</strong> {b.text}</span>
       {b.title.endsWith('added.') && <button className="font-semibold underline" onClick={() => setHideExtended(true)}>Dismiss</button>}
+      {b.title.startsWith('Now in') && <button className="font-semibold underline" onClick={() => setMovedTo(null)}>Dismiss</button>}
     </div>
   );
 }
 
 function ExamScreen() {
-  const { paper, answers, setAnswer } = useExam();
+  const { paper: fullPaper, answers, setAnswer, section } = useExam();
   const nav = useNavigate();
-  const [i, setI] = useState(() => Number(sessionStorage.getItem('vc-q') ?? 0) || 0);
+  // With sections, only the open section's questions are shown.
+  const paper = useMemo(() => (section ? fullPaper.filter((x) => x.section === section.current) : fullPaper), [fullPaper, section]);
+  const qKey = `vc-q-${section?.current ?? 0}`;
+  const [i, setI] = useState(() => Number(sessionStorage.getItem(qKey) ?? 0) || 0);
   const [reviewing, setReviewing] = useState(false);
-  useEffect(() => sessionStorage.setItem('vc-q', String(i)), [i]);
+  useEffect(() => { setI(Number(sessionStorage.getItem(qKey) ?? 0) || 0); }, [qKey]);
+  useEffect(() => sessionStorage.setItem(qKey, String(i)), [i, qKey]);
   const q = paper[Math.min(i, paper.length - 1)];
   useEffect(() => setCurrentQuestion(q?.id ?? null), [q?.id]);
   if (!q) return <div className="p-10">This exam has no questions.</div>;
@@ -124,7 +138,7 @@ function ExamScreen() {
     <div className="flex min-h-screen flex-col">
       <ExamBar onFinish={() => setReviewing(true)} />
       <div className="flex flex-1 flex-wrap items-stretch">
-        <AnswerSheet current={i} go={setI} />
+        <AnswerSheet paper={paper} current={i} go={setI} />
         <main className="flex min-w-0 flex-[999_1_560px] flex-col">
           <div className="mx-auto w-full max-w-[820px] flex-1 px-8 pt-11 pb-8 max-sm:px-4 max-sm:pt-6">
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -144,6 +158,8 @@ function ExamScreen() {
                 <p className="mb-5 max-w-[56ch] text-lg text-sub">Write a program in C, C++, Java or Python. Your code saves as you type, and you can come back to it at any time.</p>
                 <Button size="lg" onClick={() => nav(`code/${q.id}`)}>{isAnswered(q, a) ? 'Continue in the code editor' : 'Open the code editor'}</Button>
               </div>
+            ) : q.type === 'NUMERIC' || q.type === 'TEXT' ? (
+              <TypedAnswer key={q.id} q={q} value={a?.text ?? ''} onChange={(text) => setAnswer(q.id, { text }, { debounceMs: 600 })} />
             ) : (
               <div className="flex flex-col gap-2.5">
                 <div className="text-[15px] text-muted">{multi ? 'Pick all that apply' : 'Pick one'}</div>
@@ -164,7 +180,7 @@ function ExamScreen() {
             <div className="mx-auto flex max-w-[820px] flex-wrap justify-between gap-3 px-8 py-3.5 max-sm:px-4">
               <div className="flex gap-3">
                 <Button variant="outline" size="lg" disabled={i === 0} onClick={() => setI(i - 1)}>Previous</Button>
-                {q.type !== 'CODING' && <Button variant="ghost" size="lg" disabled={!picked.length} onClick={() => setAnswer(q.id, { selected: [] })}>Clear answer</Button>}
+                {(q.type === 'SINGLE' || q.type === 'MULTIPLE') && <Button variant="ghost" size="lg" disabled={!picked.length} onClick={() => setAnswer(q.id, { selected: [] })}>Clear answer</Button>}
               </div>
               <Button size="lg" className="min-w-[180px] max-sm:flex-1" disabled={i === paper.length - 1} onClick={() => setI(i + 1)}>Next question</Button>
             </div>
@@ -176,12 +192,40 @@ function ExamScreen() {
   );
 }
 
-function AnswerSheet({ current, go }: { current: number; go: (i: number) => void }) {
-  const { paper, answers } = useExam();
+/** A box for a number or a short text answer. Saves a moment after typing stops. */
+function TypedAnswer({ q, value, onChange }: { q: PaperQuestion; value: string; onChange: (v: string) => void }) {
+  const [v, setV] = useState(value);
+  const numeric = q.type === 'NUMERIC';
+  const bad = numeric && v.trim() !== '' && !Number.isFinite(Number(v.replace(/,/g, '')));
+  return (
+    <div className="max-w-[420px]">
+      <label htmlFor={`ans-${q.id}`} className="mb-2 block text-[15px] text-muted">{numeric ? 'Type a number' : 'Type your answer'}</label>
+      <input id={`ans-${q.id}`} value={v} maxLength={numeric ? 40 : 300} inputMode={numeric ? 'decimal' : 'text'} autoComplete="off" spellCheck={false}
+        onChange={(e) => { setV(e.target.value); onChange(e.target.value); }}
+        className={`min-h-16 w-full rounded-lg border-[1.5px] bg-white px-5 text-xl outline-none focus:border-brand ${bad ? 'border-danger' : 'border-[#C0D6CD]'}`} />
+      {bad && <p className="mt-2 text-danger">That doesn't look like a number. Use digits and a dot, like 3.5.</p>}
+      {!numeric && <p className="mt-2 text-[15px] text-muted">Upper or lower case doesn't matter.</p>}
+    </div>
+  );
+}
+
+function AnswerSheet({ paper, current, go }: { paper: PaperQuestion[]; current: number; go: (i: number) => void }) {
+  const { answers, section, data } = useExam();
   const filled = paper.filter((q) => isAnswered(q, answers[q.id])).length;
   const rows = Math.ceil(paper.length / 2);
+  const plan = data.attempt.sections;
   return (
     <nav aria-label="Answer sheet" className="flex min-w-[300px] flex-[0_1_336px] flex-col gap-4 border-r border-line bg-white px-5 py-5.5 max-[700px]:order-2 max-[700px]:basis-full max-[700px]:border-t max-[700px]:border-r-0">
+      {section && (
+        <ol className="flex flex-col gap-1 border-b border-line pb-3.5" aria-label="Sections">
+          {plan.map((p, k) => (
+            <li key={p.id} className={`flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[15px] ${k === section.current ? 'bg-mint font-bold' : 'text-muted'}`}>
+              <span>{k + 1}. {p.title}</span>
+              <span>{k < section.current ? 'Closed' : k === section.current ? 'Open now' : `${p.durationMinutes} min`}</span>
+            </li>
+          ))}
+        </ol>
+      )}
       <div className="flex items-baseline justify-between">
         <h2 className="wide text-lg font-bold">Answer sheet</h2>
         <span className="text-[15px] text-muted">{filled} of {paper.length} filled</span>
@@ -205,7 +249,9 @@ function SheetRow({ q, a, current, onClick }: { q: PaperQuestion; a?: Answer; cu
     <button onClick={onClick} aria-label={label} aria-current={current ? 'true' : undefined}
       className={`relative flex items-center gap-1 rounded-[5px] pr-1 pl-1.5 text-left ${current ? 'bg-soft shadow-[inset_0_0_0_2px_#0D6F56]' : 'hover:bg-[#E2EEE9]'}`}>
       <span className="nums w-5 flex-none text-[15px] font-semibold">{q.n}</span>
-      {q.type === 'CODING' ? (
+      {q.type === 'NUMERIC' || q.type === 'TEXT' ? (
+        <span className={`h-[22px] w-[92px] flex-none rounded-[5px] border-[1.5px] text-center text-xs leading-[19px] font-semibold ${isAnswered(q, a) ? 'border-ink bg-ink text-white' : 'border-dot bg-white'}`}>{q.type === 'NUMERIC' ? 'Number' : 'Text'}</span>
+      ) : q.type === 'CODING' ? (
         <span className={`h-[22px] w-[92px] flex-none rounded-[5px] border-[1.5px] text-center text-xs leading-[19px] font-semibold ${isAnswered(q, a) ? 'border-ink bg-ink text-white' : 'border-dot bg-white'}`}>Code</span>
       ) : q.options.slice(0, 5).map((o, j) => {
         const on = sel.includes(o.id);
@@ -219,7 +265,12 @@ function SheetRow({ q, a, current, onClick }: { q: PaperQuestion; a?: Answer; cu
 }
 
 export function ReviewDialog({ onClose, go }: { onClose: () => void; go?: (i: number) => void }) {
-  const { paper, answers, endsAt, finish, pendingCount } = useExam();
+  const { paper: fullPaper, answers, endsAt: examEnd, finish: finishExam, pendingCount, section, nextSection, data } = useExam();
+  const plan = data.attempt.sections;
+  const paper = section ? fullPaper.filter((q) => q.section === section.current) : fullPaper;
+  const lastSection = !section || section.current >= plan.length - 1;
+  const endsAt = section ? Math.min(section.endsAt, examEnd) : examEnd;
+  const finish = lastSection ? finishExam : nextSection;
   const now = useNow();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -232,8 +283,12 @@ export function ReviewDialog({ onClose, go }: { onClose: () => void; go?: (i: nu
     { n: markedIdx.length, t: 'marked to review', to: markedIdx[0] ?? -1 },
   ];
   return (
-    <Modal title="Finish your exam?" onClose={onClose}>
-      <p className="mb-5 text-sub">You still have {minutesWords((endsAt - now) / 1000)}. Once you finish, you cannot come back to change answers.</p>
+    <Modal title={lastSection ? 'Finish your exam?' : `Finish ${plan[section!.current]?.title ?? 'this section'}?`} onClose={onClose}>
+      <p className="mb-5 text-sub">
+        {lastSection
+          ? `You still have ${minutesWords((endsAt - now) / 1000)}. Once you finish, you cannot come back to change answers.`
+          : `You still have ${minutesWords((endsAt - now) / 1000)} in this section. Once you move on, this section closes and you cannot come back to it. Next: ${plan[section!.current + 1]?.title} (${plan[section!.current + 1]?.durationMinutes} minutes).`}
+      </p>
       <div className="mb-6 flex flex-col border-t border-line">
         {rows.map((r) => (
           <div key={r.t} className="flex min-h-[52px] items-center justify-between gap-3 border-b border-line">
@@ -247,8 +302,8 @@ export function ReviewDialog({ onClose, go }: { onClose: () => void; go?: (i: nu
       <div className="mt-2 flex flex-wrap gap-3">
         <Button size="lg" className="flex-[1_1_200px]" onClick={onClose}>Keep working</Button>
         <Button size="lg" variant="outline" className="flex-[1_1_200px] border-ink" busy={busy}
-          onClick={async () => { setBusy(true); setError(null); try { await finish(); } catch (e) { setError(e); } finally { setBusy(false); } }}>
-          Finish exam
+          onClick={async () => { setBusy(true); setError(null); try { await finish(); onClose(); } catch (e) { setError(e); } finally { setBusy(false); } }}>
+          {lastSection ? 'Finish exam' : 'Close section and move on'}
         </Button>
       </div>
     </Modal>

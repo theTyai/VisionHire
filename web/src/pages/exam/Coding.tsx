@@ -18,7 +18,7 @@ export function CodingPage() {
   const { questionId } = useParams();
   const nav = useNavigate();
   const qc = useQueryClient();
-  const { paper, answers, setAnswer, data, flush } = useExam();
+  const { paper, answers, setAnswer, data, flush, section } = useExam();
   const q = paper.find((x) => x.id === questionId);
   const saved = q ? answers[q.id] : undefined;
   const [language, setLanguage] = useState<Language>(saved?.language ?? 'CPP');
@@ -41,6 +41,14 @@ export function CodingPage() {
   useEffect(() => setCurrentQuestion(questionId ?? null), [questionId]);
   useEffect(() => { if (saved?.language && saved.language !== language) setLanguage(saved.language); }, [saved?.language]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!q || q.type !== 'CODING') return <div className="p-10">That question is not a coding question.</div>;
+  if (section && q.section !== section.current) {
+    return (
+      <div className="mx-auto max-w-xl p-10">
+        <p className="mb-4 text-lg">This question is in a section that is not open.</p>
+        <Button onClick={() => nav(`/attempts/${data.attempt.id}`)}>Back to the exam</Button>
+      </div>
+    );
+  }
 
   function changeLanguage(l: Language) {
     // Swap the starter code only if the student has not written anything yet.
