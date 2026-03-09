@@ -17,7 +17,8 @@ type Detail = {
   assessment: {
     id: string; title: string; instructionsMd: string; startsAt: string | null; endsAt: string | null; durationMinutes: number;
     phase: Phase; resultsPublished: boolean; proctoring: ProctoringSettings; questionCount: number; single: number; multiple: number;
-    coding: number; totalMarks: number; negativeMarking: boolean;
+    coding: number; typed: number; randomPick: boolean; totalMarks: number; negativeMarking: boolean;
+    sections: { title: string; durationMinutes: number }[];
   };
   attempt: AttemptSummary;
 };
@@ -54,7 +55,7 @@ export function ExamLobbyPage() {
     start.mutate();
   };
   const parts = [
-    a.single && `${a.single} single-choice`, a.multiple && `${a.multiple} multiple-select`, a.coding && `${a.coding} coding`,
+    a.single && `${a.single} single-choice`, a.multiple && `${a.multiple} multiple-select`, a.typed && `${a.typed} typed-answer`, a.coding && `${a.coding} coding`,
   ].filter(Boolean).join(', ');
 
   return (
@@ -66,7 +67,7 @@ export function ExamLobbyPage() {
           <div>
             <PhaseBadge phase={a.phase} />
             <h1 className="mt-2 text-[42px] leading-tight font-bold" style={{ fontStretch: '114%' }}>{a.title}</h1>
-            <p className="mt-1 text-sub">{a.questionCount} questions ({parts}). {a.totalMarks} marks. {a.durationMinutes} minutes.</p>
+            <p className="mt-1 text-sub">{a.questionCount} questions{a.randomPick ? ' picked at random for you' : ` (${parts})`}. {a.randomPick ? 'About ' : ''}{a.totalMarks} marks. {a.durationMinutes} minutes.</p>
           </div>
         </div>
 
@@ -82,6 +83,8 @@ export function ExamLobbyPage() {
                 <li>If the internet drops, keep working. Answers wait on this device and are sent when it returns.</li>
                 <li>If your laptop dies, sign in on another one. Your exam opens where you left it, with the same time left.</li>
                 <li>When time runs out, the exam is submitted for you.</li>
+                {a.sections.length > 0 && <li>The exam has {a.sections.length} timed sections: {a.sections.map((s) => `${s.title} (${s.durationMinutes} min)`).join(', then ')}. You do them in order. When a section's time ends, or you move on, it closes and you cannot go back.</li>}
+                {a.typed > 0 && <li>Some questions ask you to type a number or a short answer instead of picking an option.</li>}
                 {a.negativeMarking && <li>Some questions take marks away for a wrong answer. The marks are shown on each question.</li>}
                 {a.coding > 0 && <li>Coding questions accept C, C++, Java and Python. Your best submission counts, and code you didn't submit is submitted when time ends.</li>}
               </ul>

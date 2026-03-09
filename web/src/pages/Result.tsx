@@ -7,7 +7,8 @@ import { Header, participantLinks } from '../components/Header';
 type Result = {
   attempted: boolean; title: string; score: number; totalMarks: number; rank: number | null; outOf: number; passed: boolean | null;
   questions: { n: number; title: string; type: string; marks: number; awarded: number;
-    options: { bodyMd: string; isCorrect: boolean; picked: boolean }[]; tests: { passed: number; total: number } | null }[];
+    options: { bodyMd: string; isCorrect: boolean; picked: boolean }[]; tests: { passed: number; total: number } | null;
+    typed: { yours: string; correct: string } | null }[];
 };
 type Board = { title: string; rows: { rank: number; name: string; score: number; solved: number; minutes: number; me: boolean }[]; me: number | null; total: number };
 
@@ -44,6 +45,7 @@ export function ResultPage() {
                         <div className={`nums font-bold ${q.awarded > 0 ? 'text-brand-ink' : q.awarded < 0 ? 'text-danger' : 'text-muted'}`}>{q.awarded > 0 ? '+' : ''}{q.awarded} / {q.marks}</div>
                       </div>
                       {q.tests && <div className="mt-1 text-sub">{q.tests.passed} of {q.tests.total} tests passed in your best submission</div>}
+                      {q.typed && <div className="mt-1 text-sub">Your answer: <strong className="text-ink">{q.typed.yours || '(blank)'}</strong> · Right answer: <strong className="text-ink">{q.typed.correct}</strong></div>}
                       {q.options.length > 0 && (
                         <ul className="mt-3 flex flex-col gap-1.5">
                           {q.options.map((o, i) => (
