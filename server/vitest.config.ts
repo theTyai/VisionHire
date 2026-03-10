@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     env: {
       NODE_ENV: 'test',
+      UPLOAD_DIR: '/tmp/vision-club-test-uploads',
       DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/vision_club_test',
       JUDGE_TOKEN: 'test-judge-token-0123456789',
       SAVE_GRACE_SECONDS: '0',

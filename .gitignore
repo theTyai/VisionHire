@@ -11,3 +11,8 @@ Thumbs.db
 .idea/
 *.pem
 *.key
+
+# Copied from node_modules by web/scripts/copy-mediapipe.mjs
+web/public/mediapipe/wasm/
+# Webcam photos and screenshots
+server/uploads/

@@ -14,6 +14,10 @@ const schema = z.object({
   JUDGE_TOKEN: z.string().min(16, 'JUDGE_TOKEN must be at least 16 characters'),
   SAVE_GRACE_SECONDS: z.coerce.number().min(0).max(30).default(3),
   SESSION_DAYS: z.coerce.number().int().min(1).max(30).default(7),
+  // Where webcam photos and screenshots are kept. Back this folder up with the database.
+  UPLOAD_DIR: z.string().default('uploads'),
+  // Photos are deleted this many days after an exam closes.
+  SNAPSHOT_KEEP_DAYS: z.coerce.number().int().min(1).max(365).default(30),
 });
 
 const parsed = schema.safeParse(process.env);

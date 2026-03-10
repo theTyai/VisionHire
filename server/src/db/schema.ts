@@ -244,6 +244,30 @@ export const integrityEvents = pgTable('integrity_events', {
   createdAt: ts('created_at').notNull().defaultNow(),
 }, (t) => [index('integrity_events_attempt_idx').on(t.attemptId, t.createdAt)]);
 
+// 13. Webcam photos and screenshots taken during an exam. The image itself is a file on disk.
+export const snapshots = pgTable('snapshots', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  attemptId: uuid('attempt_id').notNull().references(() => attempts.id, { onDelete: 'cascade' }),
+  kind: text('kind', { enum: ['WEBCAM', 'SCREEN'] }).notNull(),
+  path: text('path').notNull(),
+  bytes: integer('bytes').notNull(),
+  faces: integer('faces'), // what face detection counted in the browser, if it ran
+  takenAt: ts('taken_at').notNull().defaultNow(),
+}, (t) => [index('snapshots_attempt_idx').on(t.attemptId, t.takenAt)]);
+
+// 14. Pairs of students whose answers look alike (code, or the same wrong choices). Filled by the plagiarism check.
+export const similarityPairs = pgTable('similarity_pairs', {
+  id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+  assessmentId: uuid('assessment_id').notNull().references(() => assessments.id, { onDelete: 'cascade' }),
+  questionId: uuid('question_id').references(() => questions.id, { onDelete: 'cascade' }), // null = choice answers overall
+  attemptA: uuid('attempt_a').notNull().references(() => attempts.id, { onDelete: 'cascade' }),
+  attemptB: uuid('attempt_b').notNull().references(() => attempts.id, { onDelete: 'cascade' }),
+  kind: text('kind', { enum: ['CODE', 'CHOICES'] }).notNull(),
+  similarity: integer('similarity').notNull(), // 0 to 100
+  detail: jsonb('detail').notNull().default({}),
+  createdAt: ts('created_at').notNull().defaultNow(),
+}, (t) => [index('similarity_assessment_idx').on(t.assessmentId, t.similarity.desc())]);
+
 // 11. What admins did, and when
 export const adminLog = pgTable('admin_log', {
   id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
