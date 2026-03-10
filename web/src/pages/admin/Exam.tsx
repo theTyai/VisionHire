@@ -18,15 +18,19 @@ export type AdminQuestion = {
   marks: number; negativeMarks: number; partialMarks: boolean; timeLimitMs: number; memoryLimitMb: number;
   options: { id?: string; bodyMd: string; isCorrect: boolean }[];
   tests: { id?: string; input: string; expected: string; isSample: boolean; weight: number }[];
+  answerKey: string; tolerance: number; sectionId: string | null;
 };
+export type Pick = { EASY?: number; MEDIUM?: number; HARD?: number };
+export type AdminSection = { id: string; position: number; title: string; durationMinutes: number; pick: Pick | null };
 export type AdminExamDetail = {
   serverNow: string;
   attempts: number;
   assessment: {
     id: string; title: string; joinCode: string; instructionsMd: string; status: string; phase: Phase; startsAt: string | null; endsAt: string | null;
     durationMinutes: number; registrationOpen: boolean; maxParticipants: number | null; passingMarks: string | null;
-    shuffleQuestions: boolean; shuffleOptions: boolean; proctoring: Partial<ProctoringSettings>; resultsPublished: boolean;
+    shuffleQuestions: boolean; shuffleOptions: boolean; proctoring: Partial<ProctoringSettings>; resultsPublished: boolean; pick: Pick | null;
   };
+  sections: AdminSection[];
   questions: AdminQuestion[];
 };
 

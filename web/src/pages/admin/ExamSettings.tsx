@@ -4,7 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, del, get, patch, post } from '../../lib/api';
 import { fromLocalInput, toLocalInput } from '../../lib/time';
 import { Button, Card, Checkbox, ErrorBox, Field, Input, Notice, Textarea } from '../../components/ui';
-import { examKey, type AdminExamDetail } from './Exam';
+import { examKey, type AdminExamDetail, type Pick } from './Exam';
+import { PickEditor } from './Sections';
 import { ProctoringCard } from './ProctoringCard';
 import { PRESETS, type ProctoringSettings } from '../../lib/proctoring';
 
@@ -17,6 +18,7 @@ export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
     durationMinutes: a.durationMinutes, registrationOpen: a.registrationOpen, maxParticipants: a.maxParticipants ?? '',
     passingMarks: a.passingMarks ?? '', shuffleQuestions: a.shuffleQuestions, shuffleOptions: a.shuffleOptions,
   });
+  const [pick, setPick] = useState<Pick | null>(a.pick ?? null);
   const [proctoring, setProctoring] = useState<ProctoringSettings>({ ...PRESETS.OFF, ...a.proctoring });
   const [saved, setSaved] = useState(false);
   const set = <K extends keyof typeof f>(k: K) => (v: (typeof f)[K]) => { setF({ ...f, [k]: v }); setSaved(false); };
@@ -24,7 +26,7 @@ export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
 
   const save = useMutation({
     mutationFn: () => patch(`/admin/assessments/${a.id}`, {
-      ...f, proctoring, startsAt: fromLocalInput(f.startsAt), endsAt: fromLocalInput(f.endsAt),
+      ...f, proctoring, pick: exam.sections.length ? null : pick, startsAt: fromLocalInput(f.startsAt), endsAt: fromLocalInput(f.endsAt),
       maxParticipants: f.maxParticipants === '' ? null : Number(f.maxParticipants),
       passingMarks: f.passingMarks === '' ? null : Number(f.passingMarks),
     }),
@@ -57,6 +59,7 @@ export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
             <Checkbox label="Shuffle question order" hint="Each student gets their own order." checked={f.shuffleQuestions} onChange={set('shuffleQuestions')} />
             <Checkbox label="Shuffle option order" checked={f.shuffleOptions} onChange={set('shuffleOptions')} />
           </div>
+          {exam.sections.length === 0 && <PickEditor value={pick} onChange={(v) => { setPick(v); setSaved(false); }} />}
         </Card>
         <div className="mt-6"><ProctoringCard value={proctoring} onChange={(v) => { setProctoring(v); setSaved(false); }} /></div>
         <div className="sticky bottom-0 mt-6 flex items-center gap-4 rounded-xl bg-white/95 p-4 backdrop-blur">

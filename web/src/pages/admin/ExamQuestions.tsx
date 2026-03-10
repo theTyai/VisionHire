@@ -3,9 +3,11 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiError, del, post, put } from '../../lib/api';
 import type { QuestionType } from '../../lib/types';
 import { Button, Checkbox, Empty, ErrorBox, Field, Input, Markdown, Modal, Notice, Select, Textarea } from '../../components/ui';
-import { examKey, type AdminExamDetail, type AdminQuestion } from './Exam';
+import { examKey, type AdminExamDetail, type AdminQuestion, type AdminSection } from './Exam';
+import { SectionsPanel } from './Sections';
 
-const TYPE_NAME: Record<QuestionType, string> = { SINGLE: 'Single choice', MULTIPLE: 'Multiple select', CODING: 'Coding' };
+const TYPE_NAME: Record<QuestionType, string> = { SINGLE: 'Single choice', MULTIPLE: 'Multiple select', NUMERIC: 'Number answer', TEXT: 'Short text', CODING: 'Coding' };
+const isChoice = (t: QuestionType) => t === 'SINGLE' || t === 'MULTIPLE';
 const LETTERS = 'ABCDEFGHIJ';
 
 export function ExamQuestions({ exam }: { exam: AdminExamDetail }) {
@@ -17,6 +19,7 @@ export function ExamQuestions({ exam }: { exam: AdminExamDetail }) {
   const locked = exam.attempts > 0;
   const reorder = useMutation({ mutationFn: (ids: string[]) => post(`/admin/assessments/${id}/questions/reorder`, { ids }), onSuccess: refresh });
   const remove = useMutation({ mutationFn: (qid: string) => del(`/admin/assessments/${id}/questions/${qid}`), onSuccess: refresh });
+  const assign = useMutation({ mutationFn: (b: { questionIds: string[]; sectionId: string | null }) => post(`/admin/assessments/${id}/sections/assign`, b), onSuccess: refresh });
   const total = exam.questions.reduce((s, q) => s + q.marks, 0);
 
   const move = (i: number, d: number) => {
@@ -34,8 +37,9 @@ export function ExamQuestions({ exam }: { exam: AdminExamDetail }) {
           <Button disabled={locked} onClick={() => setEditing('new')}>Add a question</Button>
         </div>
       </div>
+      <SectionsPanel exam={exam} onChange={refresh} />
       {locked && <div className="mb-5"><Notice tone="warn">Students have started, so questions can't be added, removed or reordered. You can still fix text, marks and right answers; then use <strong>Rescore</strong> on the Results tab.</Notice></div>}
-      <ErrorBox error={reorder.error ?? remove.error} />
+      <ErrorBox error={reorder.error ?? remove.error ?? assign.error} />
       {exam.questions.length === 0 ? <Empty title="No questions yet">Add them one by one, or upload a CSV file with many at once.</Empty> : (
         <ol className="flex flex-col gap-2.5">
           {exam.questions.map((q, i) => (
@@ -45,11 +49,20 @@ export function ExamQuestions({ exam }: { exam: AdminExamDetail }) {
                 <div className="truncate font-bold">{q.title}</div>
                 <div className="text-[15px] text-muted">
                   {TYPE_NAME[q.type]} · {q.marks} marks{q.negativeMarks ? `, −${q.negativeMarks}` : ''}
-                  {q.type === 'CODING' ? ` · ${q.tests.filter((t) => t.isSample).length} sample, ${q.tests.filter((t) => !t.isSample).length} hidden tests` : ` · ${q.options.length} options`}
-                  {q.topic && ` · ${q.topic}`}
+                  {q.type === 'CODING' ? ` · ${q.tests.filter((t) => t.isSample).length} sample, ${q.tests.filter((t) => !t.isSample).length} hidden tests`
+                    : isChoice(q.type) ? ` · ${q.options.length} options` : ` · answer: ${q.answerKey.split('\n')[0]}`}
+                  {` · ${q.difficulty.toLowerCase()}`}{q.topic && ` · ${q.topic}`}
+                  {exam.sections.length > 0 && <> · <strong className={q.sectionId ? 'text-sub' : 'text-danger'}>{exam.sections.find((x) => x.id === q.sectionId)?.title ?? 'No section'}</strong></>}
                 </div>
               </div>
-              {q.type !== 'CODING' && (
+              {exam.sections.length > 0 && !locked && (
+                <Select aria-label={`Section for question ${i + 1}`} value={q.sectionId ?? ''} className="!min-h-9 !w-40 max-md:hidden"
+                  onChange={(e) => assign.mutate({ questionIds: [q.id], sectionId: e.target.value || null })}>
+                  <option value="">No section</option>
+                  {exam.sections.map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
+                </Select>
+              )}
+              {isChoice(q.type) && (
                 <div className="flex gap-1 max-md:hidden" aria-label="Right answers">
                   {q.options.map((o, j) => (
                     <span key={j} className={`h-6 w-6 border-[1.5px] text-center text-xs leading-[21px] font-semibold ${q.type === 'MULTIPLE' ? 'rounded-[5px]' : 'rounded-full'} ${o.isCorrect ? 'border-ink bg-ink text-white' : 'border-line-strong text-muted'}`}>{LETTERS[j]}</span>
@@ -66,7 +79,7 @@ export function ExamQuestions({ exam }: { exam: AdminExamDetail }) {
           ))}
         </ol>
       )}
-      {editing && <QuestionEditor examId={id} question={editing === 'new' ? null : editing} locked={locked} onClose={() => setEditing(null)} onSaved={() => { refresh(); setEditing(null); }} />}
+      {editing && <QuestionEditor examId={id} sections={exam.sections} question={editing === 'new' ? null : editing} locked={locked} onClose={() => setEditing(null)} onSaved={() => { refresh(); setEditing(null); }} />}
       {importing && <ImportDialog examId={id} onClose={() => setImporting(false)} onDone={() => { refresh(); setImporting(false); }} />}
     </div>
   );
@@ -75,11 +88,12 @@ export function ExamQuestions({ exam }: { exam: AdminExamDetail }) {
 const blank = (type: QuestionType): Omit<AdminQuestion, 'id' | 'position'> => ({
   type, title: '', bodyMd: '', topic: '', difficulty: 'MEDIUM', marks: type === 'CODING' ? 20 : 4, negativeMarks: type === 'SINGLE' ? 1 : 0,
   partialMarks: false, timeLimitMs: 2000, memoryLimitMb: 256,
-  options: type === 'CODING' ? [] : [0, 1, 2, 3].map(() => ({ bodyMd: '', isCorrect: false })),
+  options: isChoice(type) ? [0, 1, 2, 3].map(() => ({ bodyMd: '', isCorrect: false })) : [],
+  answerKey: '', tolerance: 0, sectionId: null,
   tests: type === 'CODING' ? [{ input: '', expected: '', isSample: true, weight: 1 }, { input: '', expected: '', isSample: false, weight: 1 }] : [],
 });
 
-function QuestionEditor({ examId, question, locked, onClose, onSaved }: { examId: string; question: AdminQuestion | null; locked: boolean; onClose: () => void; onSaved: () => void }) {
+function QuestionEditor({ examId, sections, question, locked, onClose, onSaved }: { examId: string; sections: AdminSection[]; question: AdminQuestion | null; locked: boolean; onClose: () => void; onSaved: () => void }) {
   const [q, setQ] = useState(() => question ?? { ...blank('SINGLE'), id: '', position: 0 });
   const [preview, setPreview] = useState(false);
   const set = <K extends keyof AdminQuestion>(k: K, v: AdminQuestion[K]) => setQ({ ...q, [k]: v });
@@ -88,7 +102,8 @@ function QuestionEditor({ examId, question, locked, onClose, onSaved }: { examId
       const body = {
         type: q.type, title: q.title, bodyMd: q.bodyMd, topic: q.topic, difficulty: q.difficulty, marks: q.marks, negativeMarks: q.negativeMarks,
         partialMarks: q.partialMarks, timeLimitMs: q.timeLimitMs, memoryLimitMb: q.memoryLimitMb,
-        options: q.type === 'CODING' ? [] : q.options.map((o) => ({ bodyMd: o.bodyMd, isCorrect: o.isCorrect })),
+        options: isChoice(q.type) ? q.options.map((o) => ({ bodyMd: o.bodyMd, isCorrect: o.isCorrect })) : [],
+        answerKey: q.answerKey, tolerance: q.tolerance, sectionId: q.sectionId ?? null,
         tests: q.type === 'CODING' ? q.tests.map((t) => ({ input: t.input, expected: t.expected, isSample: t.isSample, weight: t.weight })) : [],
       };
       return question ? put(`/admin/assessments/${examId}/questions/${question.id}`, body) : post(`/admin/assessments/${examId}/questions`, body);
@@ -107,8 +122,8 @@ function QuestionEditor({ examId, question, locked, onClose, onSaved }: { examId
         <ErrorBox error={save.error} />
         {!question && (
           <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Question type">
-            {(['SINGLE', 'MULTIPLE', 'CODING'] as QuestionType[]).map((t) => (
-              <button type="button" key={t} role="radio" aria-checked={q.type === t} onClick={() => setQ({ ...blank(t), id: '', position: 0, title: q.title, bodyMd: q.bodyMd })}
+            {(['SINGLE', 'MULTIPLE', 'NUMERIC', 'TEXT', 'CODING'] as QuestionType[]).map((t) => (
+              <button type="button" key={t} role="radio" aria-checked={q.type === t} onClick={() => setQ({ ...blank(t), id: '', position: 0, title: q.title, bodyMd: q.bodyMd, sectionId: q.sectionId })}
                 className={`rounded-md border-[1.5px] px-4 py-2 font-semibold ${q.type === t ? 'border-brand bg-mint' : 'border-line-strong bg-white'}`}>{TYPE_NAME[t]}</button>
             ))}
           </div>
@@ -118,6 +133,14 @@ function QuestionEditor({ examId, question, locked, onClose, onSaved }: { examId
           {(id) => preview ? <div className="rounded-md border border-line bg-paper p-4"><Markdown>{q.bodyMd || '*Nothing yet*'}</Markdown></div>
             : <Textarea id={id} rows={q.type === 'CODING' ? 9 : 4} value={q.bodyMd} onChange={(e) => set('bodyMd', e.target.value)} className="font-mono text-[15px]" />}
         </Field>
+        {sections.length > 0 && (
+          <Field label="Section">{(id) => (
+            <Select id={id} value={q.sectionId ?? ''} onChange={(e) => set('sectionId', e.target.value || null)}>
+              <option value="">No section</option>
+              {sections.map((x) => <option key={x.id} value={x.id}>{x.title} ({x.durationMinutes} min)</option>)}
+            </Select>
+          )}</Field>
+        )}
         <div className="grid grid-cols-4 gap-4 max-sm:grid-cols-2">
           <Field label="Marks" error={fields.marks}>{(id) => <Input id={id} type="number" min={0.5} step="0.5" value={q.marks} onChange={(e) => set('marks', Number(e.target.value))} />}</Field>
           {q.type !== 'CODING' && <Field label="Lost if wrong">{(id) => <Input id={id} type="number" min={0} step="0.25" value={q.negativeMarks} onChange={(e) => set('negativeMarks', Number(e.target.value))} />}</Field>}
@@ -125,7 +148,16 @@ function QuestionEditor({ examId, question, locked, onClose, onSaved }: { examId
           <Field label="Difficulty">{(id) => <Select id={id} value={q.difficulty} onChange={(e) => set('difficulty', e.target.value as AdminQuestion['difficulty'])}><option value="EASY">Easy</option><option value="MEDIUM">Medium</option><option value="HARD">Hard</option></Select>}</Field>
         </div>
 
-        {q.type !== 'CODING' ? (
+        {q.type === 'NUMERIC' ? (
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Right answer" hint="A number, like 42 or 3.14." error={fields.answerKey}>{(id) => <Input id={id} inputMode="decimal" value={q.answerKey} onChange={(e) => set('answerKey', e.target.value)} />}</Field>
+            <Field label="Allowed difference" hint="0 means exact. 0.01 accepts 3.13 to 3.15.">{(id) => <Input id={id} type="number" min={0} step="any" value={q.tolerance} onChange={(e) => set('tolerance', Number(e.target.value))} />}</Field>
+          </div>
+        ) : q.type === 'TEXT' ? (
+          <Field label="Accepted answers" hint="One per line. Upper and lower case, extra spaces and a final full stop are ignored." error={fields.answerKey}>
+            {(id) => <Textarea id={id} rows={4} value={q.answerKey} onChange={(e) => set('answerKey', e.target.value)} placeholder={'binary search\nbinsearch'} />}
+          </Field>
+        ) : isChoice(q.type) ? (
           <div>
             <div className="mb-1 font-semibold">Options</div>
             <p className="mb-3 text-[15px] text-muted">Click a bubble to mark the right answer{q.type === 'MULTIPLE' ? 's' : ''}.</p>
@@ -181,6 +213,8 @@ function QuestionEditor({ examId, question, locked, onClose, onSaved }: { examId
 }
 
 const SAMPLE_CSV = 'type,title,question,topic,difficulty,marks,negative,option_a,option_b,option_c,option_d,correct\nSINGLE,Stack order,Which structure is last in first out?,DSA,EASY,4,1,Queue,Stack,Heap,Tree,B\nMULTIPLE,Stable sorts,Which sorts are stable?,DSA,MEDIUM,4,0,Merge sort,Heap sort,Insertion sort,Quick sort,A;C\n';
+// Typed answers use extra columns: answer and tolerance.
+const SAMPLE_TYPED = 'type,title,question,topic,difficulty,marks,negative,answer,tolerance\nNUMERIC,Edges in a tree,How many edges does a tree with 12 nodes have?,DSA,EASY,4,1,11,0\nTEXT,LIFO structure,Name the structure that is last in first out.,DSA,EASY,4,0,stack|a stack,\n';
 
 function ImportDialog({ examId, onClose, onDone }: { examId: string; onClose: () => void; onDone: () => void }) {
   const [csv, setCsv] = useState('');
@@ -194,8 +228,8 @@ function ImportDialog({ examId, onClose, onDone }: { examId: string; onClose: ()
   });
   return (
     <Modal title="Upload questions from CSV" onClose={onClose} wide>
-      <p className="mb-3 text-sub">One row per question. Columns: <code className="font-mono text-sm">type, title, question, topic, difficulty, marks, negative, option_a … option_f, correct</code>. In <em>correct</em>, list letters like <code>B</code> or <code>A;C</code>. Coding questions are added in the editor.</p>
-      <p className="mb-4"><a href={`data:text/csv;charset=utf-8,${encodeURIComponent(SAMPLE_CSV)}`} download="questions-template.csv" className="font-semibold">Download a template</a></p>
+      <p className="mb-3 text-sub">One row per question. Columns: <code className="font-mono text-sm">type, title, question, topic, difficulty, marks, negative, option_a … option_f, correct, answer, tolerance</code>. In <em>correct</em>, list letters like <code>B</code> or <code>A;C</code>. NUMERIC and TEXT rows use <em>answer</em> (TEXT: several answers separated by |). Coding questions are added in the editor.</p>
+      <p className="mb-4"><a href={`data:text/csv;charset=utf-8,${encodeURIComponent(SAMPLE_CSV)}`} download="questions-template.csv" className="font-semibold">Download a template</a> · <a href={`data:text/csv;charset=utf-8,${encodeURIComponent(SAMPLE_TYPED)}`} download="typed-answers-template.csv" className="font-semibold">Template for number and text answers</a></p>
       <input type="file" accept=".csv,text/csv" className="mb-3 block" onChange={async (e) => { const f = e.target.files?.[0]; if (f) { setCsv(await f.text()); setPreview(null); } }} />
       <Textarea rows={8} value={csv} onChange={(e) => { setCsv(e.target.value); setPreview(null); }} placeholder="…or paste the CSV here" className="font-mono text-sm" aria-label="CSV text" />
       <div className="mt-4"><ErrorBox error={check.error} /></div>
