@@ -7,6 +7,8 @@ import { assessments, attempts, integrityEvents, users } from '../db/schema.js';
 import { logAdmin } from '../lib/audit.js';
 import { idParam, notFound, parse } from '../lib/http.js';
 import { toNum } from '../lib/util.js';
+import { snapshotsFor } from '../proctoring/snapshots.js';
+import { similarFor } from '../plagiarism/routes.js';
 import { EVENT_TEXT, EVENT_WEIGHTS, integrityLevel, settingsOf, type EventType } from '../proctoring/rules.js';
 
 export const adminIntegrityRouter = Router();
@@ -28,6 +30,8 @@ adminIntegrityRouter.get('/attempts/:id/integrity', async (req, res) => {
   for (const e of events) byType[e.type] = (byType[e.type] ?? 0) + 1;
   res.json({
     serverNow: new Date(),
+    snapshots: await snapshotsFor(t.id),
+    similar: await similarFor(t.id),
     assessment: { id: a.id, title: a.title, proctoring: settingsOf(a.proctoring) },
     user,
     attempt: {
