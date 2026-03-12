@@ -94,3 +94,43 @@ describe('proctoring', () => {
     expect((await row(attemptId)).disqualified).toBe(true);
   });
 });
+
+describe('snapshots and plagiarism', () => {
+  it('stores a webcam JPEG and refuses anything else', async () => {
+    const { student, attemptId, device, admin } = await setup(PRESETS.STRICT);
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1)]).toString('base64');
+    const r = await student.agent.post(`/api/attempts/${attemptId}/snapshots`).send({ device, kind: 'WEBCAM', image: `data:image/jpeg;base64,${jpeg}`, faces: 0 }).expect(201);
+    await student.agent.post(`/api/attempts/${attemptId}/snapshots`).send({ device, kind: 'WEBCAM', image: Buffer.from('<?php evil ?>'.repeat(20)).toString('base64') }).expect(400);
+    await student.agent.post(`/api/attempts/${attemptId}/snapshots`).send({ device, kind: 'SCREEN', image: jpeg }).expect(400); // screen share is off
+    const rep = await admin.agent.get(`/api/admin/attempts/${attemptId}/integrity`).expect(200);
+    expect(rep.body.snapshots[0].flags).toEqual(['no face']);
+    await admin.agent.get(`/api/admin/snapshots/${r.body.id}`).expect(200).expect('content-type', /jpeg/);
+    await student.agent.get(`/api/admin/snapshots/${r.body.id}`).expect(403);
+  });
+
+  it('finds two students who submitted the same code', async () => {
+    const admin = await makeUser('ADMIN');
+    const exam = await makeExam(admin.user.id);
+    const code = `#include <bits/stdc++.h>
+using namespace std;
+int main(){ long long a,b; cin>>a>>b; vector<long long> v; for(int i=0;i<10;i++) v.push_back(a*i+b);
+ long long s=0; for(auto x: v) s+=x; if (s % 2 == 0) cout << a+b << endl; else cout << b+a << endl; return 0; }`;
+    const ids: string[] = [];
+    for (const variant of [code, code.replace(/\bs\b/g, 'total').replace(/\bv\b/g, 'arr'), 'print(sum(map(int, input().split())))']) {
+      const s = await makeUser();
+      await register(exam.assessment.id, s.user.id);
+      const st = await s.agent.post(`/api/assessments/${exam.assessment.id}/start`).send({}).expect(201);
+      const op = await s.agent.post(`/api/attempts/${st.body.attemptId}/open`).send({}).expect(200);
+      await s.agent.post(`/api/attempts/${st.body.attemptId}/questions/${exam.coding.id}/submit`)
+        .send({ device: op.body.attempt.deviceNo, requestId: crypto.randomUUID(), language: 'CPP', code: variant }).expect(202);
+      await s.agent.post(`/api/attempts/${st.body.attemptId}/submit`).send({ device: op.body.attempt.deviceNo }).expect(200);
+      ids.push(st.body.attemptId);
+    }
+    await admin.agent.post(`/api/admin/assessments/${exam.assessment.id}/plagiarism/run`).send({}).expect(200);
+    const list = await admin.agent.get(`/api/admin/assessments/${exam.assessment.id}/plagiarism`).expect(200);
+    expect(list.body.pairs).toHaveLength(1);
+    expect(new Set([list.body.pairs[0].a.attemptId, list.body.pairs[0].b.attemptId])).toEqual(new Set(ids.slice(0, 2)));
+    const pair = await admin.agent.get(`/api/admin/plagiarism/pairs/${list.body.pairs[0].id}`).expect(200);
+    expect(pair.body.a.code).toContain('main');
+  });
+});

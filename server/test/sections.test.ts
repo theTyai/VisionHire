@@ -92,3 +92,39 @@ describe('sections', () => {
     expect(t.submitReason).toBe('TIME_UP');
   });
 });
+
+import { fingerprints, similarity, commonFingerprints } from '../src/plagiarism/similarity.js';
+describe('code similarity', () => {
+  const a = `#include <bits/stdc++.h>
+using namespace std;
+int main() { long long a, b; cin >> a >> b; // read
+  long long total = 0; for (int i = 0; i < 3; i++) total += a * i; cout << a + b + total << endl; return 0; }`;
+  const renamed = `#include <iostream>
+using namespace std;
+/* my own work */ int main() {
+    long long x, y;
+    cin >> x >> y;
+    long long s = 0;
+    for (int k = 0; k < 3; k++) s += x * k;
+    cout << x + y + s << endl;
+    return 0;
+}`;
+  const different = `n = int(input())
+nums = list(map(int, input().split()))
+best = max(nums)
+seen = {}
+for v in nums:
+    seen[v] = seen.get(v, 0) + 1
+print(best, len(seen))`;
+  it('renaming variables and reformatting does not hide a copy', () => {
+    expect(similarity(fingerprints(a), fingerprints(renamed))).toBeGreaterThanOrEqual(90);
+  });
+  it('different programs score low', () => {
+    expect(similarity(fingerprints(a), fingerprints(different))).toBeLessThan(30);
+  });
+  it('boilerplate everyone shares is ignored', () => {
+    const all = [a, renamed, a, renamed].map(fingerprints);
+    const common = commonFingerprints(all);
+    expect(common.size).toBeGreaterThan(0);
+  });
+});
