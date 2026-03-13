@@ -55,7 +55,7 @@ export function rulesForStudents(s: ProctoringSettings): string[] {
   if (s.maxTabSwitches != null) out.push(`Leaving the exam window ${s.maxTabSwitches} times submits your exam automatically.`);
   if (s.maxAwaySeconds != null) out.push(`Being away from the exam for more than ${s.maxAwaySeconds} seconds in total submits it automatically.`);
   if (s.maxFullscreenExits != null) out.push(`Leaving fullscreen ${s.maxFullscreenExits} times submits your exam automatically.`);
-  if (s.webcam) out.push(`Your webcam takes a photo at random moments, about every ${s.webcamIntervalSeconds} seconds. Photos are deleted 30 days after results.`);
+  if (s.webcam) out.push(`Your webcam takes a photo at random moments, about every ${s.webcamIntervalSeconds} seconds. Photos are deleted 30 days after the exam closes.`);
   if (s.faceDetection) out.push('The camera checks that exactly one face is visible. This check runs on your laptop; no video is sent.');
   if (s.screenShare) out.push('You will share your whole screen. A screenshot is taken about once a minute.');
   return out;

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { post } from '../../lib/api';
 import { Button } from '../../components/ui';
 import { useExam } from './engine';
+import { cameraStream, countFaces, grabFrame, sharedScreen, startCamera, startScreenShare, stopAll } from '../../lib/media';
 
 type Ev = { type: string; at: string; questionId: string | null; detail?: Record<string, string | number | boolean> };
 
@@ -237,10 +238,71 @@ export function Proctor() {
     return () => document.body.classList.remove('vc-noselect');
   }, [active, s.blockCopyPaste]);
 
-  // Leave fullscreen once the exam is over.
+  // Leave fullscreen and turn the camera off once the exam is over.
   useEffect(() => {
-    if (ended && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (!ended) return;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    stopAll();
   }, [ended]);
+
+  // Webcam: is it on? If it stops (unplugged, permission taken away), that is recorded and the exam is covered.
+  const [camOn, setCamOn] = useState(() => !!cameraStream());
+  const [screenOn, setScreenOn] = useState(() => !!sharedScreen());
+  useEffect(() => {
+    if (!active || !s.webcam) return;
+    if (!cameraStream()) startCamera().then(() => setCamOn(true)).catch(() => setCamOn(false));
+    const t = setInterval(() => {
+      const on = !!cameraStream();
+      setCamOn((was) => { if (was && !on) report('CAMERA_OFF'); return on; });
+    }, 2000);
+    return () => clearInterval(t);
+  }, [active, s.webcam, report]);
+  useEffect(() => {
+    if (!active || !s.screenShare) return;
+    const t = setInterval(() => {
+      const on = !!sharedScreen();
+      setScreenOn((was) => { if (was && !on) report('SCREEN_SHARE_STOPPED'); return on; });
+    }, 2000);
+    return () => clearInterval(t);
+  }, [active, s.screenShare, report]);
+
+  // Snapshots at random moments (so nobody can time them), plus a face check on each webcam photo.
+  useEffect(() => {
+    if (!active || (!s.webcam && !s.screenShare)) return;
+    let stop = false;
+    let timer = 0;
+    const upload = (kind: 'WEBCAM' | 'SCREEN', image: string, faces?: number | null) =>
+      post(`/attempts/${attemptId}/snapshots`, { device: device(), kind, image, faces: faces ?? null }).catch(() => {});
+    const webcamTick = async () => {
+      const cam = cameraStream();
+      if (cam) {
+        const shot = await grabFrame(cam, 320, 0.6);
+        if (shot) {
+          const faces = s.faceDetection ? await countFaces(shot.canvas) : null;
+          if (faces === 0) report('NO_FACE');
+          if (faces != null && faces > 1) report('MULTI_FACE', { faces });
+          await upload('WEBCAM', shot.dataUrl, faces);
+        }
+      }
+    };
+    const screenTick = async () => {
+      const scr = sharedScreen();
+      if (scr) {
+        const shot = await grabFrame(scr, 1280, 0.5);
+        if (shot) await upload('SCREEN', shot.dataUrl);
+      }
+    };
+    let lastScreen = 0;
+    const loop = async () => {
+      if (stop) return;
+      if (s.webcam) await webcamTick();
+      if (s.screenShare && Date.now() - lastScreen > 60_000) { lastScreen = Date.now(); await screenTick(); }
+      const base = (s.webcam ? s.webcamIntervalSeconds : 60) * 1000;
+      timer = window.setTimeout(loop, base * (0.5 + Math.random())); // between half and 1.5 times the interval
+    };
+    timer = window.setTimeout(loop, 4000 + Math.random() * 6000);
+    return () => { stop = true; window.clearTimeout(timer); };
+  }, [active, s.webcam, s.screenShare, s.faceDetection, s.webcamIntervalSeconds, attemptId, device, report]);
 
   const [dismissedMsg, setDismissedMsg] = useState(() => localStorage.getItem(`vc-msg-${attemptId}`));
   const showMsg = adminMessage && adminMessage.at !== dismissedMsg && !ended;
@@ -248,6 +310,8 @@ export function Proctor() {
   if (ended || replaced) return null;
   const blockFull = active && s.requireFullscreen && !fullscreen;
   const blockScreen = active && s.singleScreen && extended;
+  const blockCam = active && s.webcam && !camOn;
+  const blockShare = active && s.screenShare && !screenOn;
 
   return (
     <>
@@ -266,6 +330,24 @@ export function Proctor() {
             </div>
           )}
           {toast && <div role="status" className="rounded-lg bg-white px-5 py-3 font-medium shadow-lg">{toast}</div>}
+        </div>
+      )}
+      {active && s.webcam && camOn && <SelfView />}
+      {(blockCam || blockShare) && !blockScreen && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-brand-dark p-6 text-white">
+          <div className="max-w-[520px]">
+            <h2 className="wide mb-3 text-3xl font-bold">{blockCam ? 'Turn your camera back on' : 'Share your screen again'}</h2>
+            <p className="mb-6 text-lg text-on-dark">
+              {blockCam
+                ? 'This exam needs your webcam. Allow the camera in your browser (the icon in the address bar), then press the button. Your timer is still running.'
+                : 'This exam needs your whole screen shared. Press the button and choose "Entire screen". Your timer is still running.'}
+            </p>
+            <Button variant="amber" size="lg" onClick={async () => {
+              try {
+                if (blockCam) { await startCamera(); setCamOn(true); } else { await startScreenShare(); setScreenOn(true); }
+              } catch (e) { say((e as Error).message || 'Permission was refused.'); }
+            }}>{blockCam ? 'Turn on the camera' : 'Share my entire screen'}</Button>
+          </div>
         </div>
       )}
       {(blockFull || blockScreen) && (
@@ -299,4 +381,18 @@ export function clientId() {
   let id = localStorage.getItem('vc-client-id');
   if (!id) { id = crypto.randomUUID(); localStorage.setItem('vc-client-id', id); }
   return id;
+}
+
+/** A small picture of yourself in the corner, so you know the camera is on. */
+export function SelfView({ big = false }: { big?: boolean }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const v = ref.current;
+    const cam = cameraStream();
+    if (v && cam) { v.srcObject = cam; v.play().catch(() => {}); }
+  });
+  return (
+    <video ref={ref} muted playsInline aria-label="Your camera"
+      className={big ? 'aspect-[4/3] w-full rounded-lg bg-ink object-cover' : 'fixed right-4 bottom-4 z-30 h-[90px] w-[120px] rounded-lg border-2 border-white bg-ink object-cover shadow-lg print:hidden'} />
+  );
 }

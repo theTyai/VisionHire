@@ -9,8 +9,10 @@ import { clock, dateOf, timeOf, untilText } from '../../lib/time';
 import type { AttemptSummary, Phase } from '../../lib/types';
 import { Button, Checkbox, ErrorBox, Loading, Markdown, PhaseBadge } from '../../components/ui';
 import { Header, participantLinks } from '../../components/Header';
+import { SystemCheck } from '../../components/SystemCheck';
 import { rulesForStudents, type ProctoringSettings } from '../../lib/proctoring';
-import { enterFullscreen } from './proctor';
+import { SelfView, enterFullscreen } from './proctor';
+import { cameraStream, sharedScreen, startCamera, startScreenShare } from '../../lib/media';
 
 type Detail = {
   serverNow: string;
@@ -29,6 +31,9 @@ export function ExamLobbyPage() {
   const q = useQuery({ queryKey: ['assessment', id], queryFn: () => get<Detail>(`/assessments/${id}`), refetchInterval: 20_000 });
   const now = useNow();
   const [agreed, setAgreed] = useState(false);
+  const [camOn, setCamOn] = useState(() => !!cameraStream());
+  const [shareOn, setShareOn] = useState(() => !!sharedScreen());
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const start = useMutation({
     mutationFn: () => post<{ attemptId: string }>(`/assessments/${id}/start`),
     onSuccess: (r) => nav(`/attempts/${r.attemptId}`),
@@ -49,6 +54,9 @@ export function ExamLobbyPage() {
   const rules = rulesForStudents(a.proctoring);
   const extended = !!(screen as Screen & { isExtended?: boolean }).isExtended;
   const screenBlocked = a.proctoring.trackEvents && a.proctoring.singleScreen && extended;
+  const needCam = a.proctoring.trackEvents && a.proctoring.webcam;
+  const needShare = a.proctoring.trackEvents && a.proctoring.screenShare;
+  const mediaReady = (!needCam || camOn) && (!needShare || shareOn);
   const begin = async () => {
     // Fullscreen has to be asked for from the click itself, before anything else.
     if (a.proctoring.trackEvents && a.proctoring.requireFullscreen) await enterFullscreen();
@@ -127,9 +135,18 @@ export function ExamLobbyPage() {
                       <Checkbox checked={agreed} onChange={setAgreed} label={<span className="text-white">{rules.length ? "I've read the instructions and agree to the exam rules" : "I've read the instructions"}</span>} />
                     </div>
                   )}
+                  {closesIn > 0 && (needCam || needShare) && (
+                    <div className="mt-4 flex flex-col gap-3 rounded-lg bg-white/10 p-3">
+                      {needCam && (camOn ? <div><div className="mb-2 text-on-dark">Camera on. Keep your face in view.</div><SelfView big /></div>
+                        : <Button variant="outline" className="border-white text-white" onClick={async () => { setMediaError(null); try { await startCamera(); setCamOn(true); } catch { setMediaError('The camera could not start. Allow it in your browser and make sure no other app is using it.'); } }}>Turn on your camera</Button>)}
+                      {needShare && (shareOn ? <div className="text-on-dark">Screen shared.</div>
+                        : <Button variant="outline" className="border-white text-white" onClick={async () => { setMediaError(null); try { await startScreenShare(); setShareOn(true); } catch (e) { setMediaError((e as Error).message || 'Screen sharing was refused.'); } }}>Share your entire screen</Button>)}
+                      {mediaError && <p className="rounded-md bg-amber-soft px-3 py-2 text-ink">{mediaError}</p>}
+                    </div>
+                  )}
                   {closesIn > 0 && screenBlocked && <p className="mt-4 rounded-md bg-amber-soft px-3 py-2 text-ink">A second screen is connected. This exam allows one screen only: disconnect it, then reload this page.</p>}
                   {closesIn > 0 && (
-                    <Button variant="amber" size="lg" className="mt-4 w-full" disabled={!open || !agreed || screenBlocked} busy={start.isPending} onClick={begin}>
+                    <Button variant="amber" size="lg" className="mt-4 w-full" disabled={!open || !agreed || screenBlocked || !mediaReady} busy={start.isPending} onClick={begin}>
                       {open ? 'Start the exam' : 'Start unlocks when the exam opens'}
                     </Button>
                   )}
@@ -137,7 +154,7 @@ export function ExamLobbyPage() {
                 </>
               )}
             </div>
-            {!attempt?.submittedAt && <DeviceCheck />}
+            {!attempt?.submittedAt && <DeviceCheck camera="hidden" />}
           </aside>
         </div>
       </main>
@@ -145,37 +162,11 @@ export function ExamLobbyPage() {
   );
 }
 
-/** Quick checks before the exam: internet, clock, screen size, browser. */
-function DeviceCheck() {
-  const [online, setOnline] = useState(navigator.onLine);
-  const [ping, setPing] = useState<number | null>(null);
-  useEffect(() => {
-    const on = () => setOnline(true);
-    const off = () => setOnline(false);
-    window.addEventListener('online', on);
-    window.addEventListener('offline', off);
-    const t0 = performance.now();
-    get('/health').then(() => setPing(Math.round(performance.now() - t0))).catch(() => setPing(-1));
-    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
-  }, []);
-  const skew = Math.round(Math.abs(serverNow() - Date.now()) / 1000);
-  const rows: [string, boolean, string][] = [
-    ['Internet', online && ping !== -1, ping == null ? 'Checking…' : ping === -1 ? 'Cannot reach the server' : `Connected (${ping} ms)`],
-    ['Laptop clock', true, skew > 60 ? `Off by ${Math.round(skew / 60)} min. That's fine, we use the server's clock.` : 'In step with the server'],
-    ['Screen', window.innerWidth >= 1000, window.innerWidth >= 1000 ? 'Large enough' : 'Small. A laptop is better, especially for coding.'],
-    ['Browser', 'fetch' in window && 'localStorage' in window, 'Supported'],
-  ];
+function DeviceCheck({ camera }: { camera: 'optional' | 'required' | 'hidden' }) {
   return (
     <div className="mt-6 rounded-xl bg-white p-6">
       <h2 className="wide mb-3 text-lg font-bold">Device check</h2>
-      <ul className="flex flex-col gap-2.5">
-        {rows.map(([name, ok, text]) => (
-          <li key={name} className="flex items-start gap-3">
-            <span aria-hidden="true" className={`mt-1 h-4 w-4 flex-none rounded-full ${ok ? 'bg-brand' : 'bg-amber'}`} />
-            <span><strong className="font-semibold">{name}:</strong> <span className="text-sub">{text}</span></span>
-          </li>
-        ))}
-      </ul>
+      <SystemCheck camera={camera} />
     </div>
   );
 }
