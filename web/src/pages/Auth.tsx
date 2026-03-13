@@ -87,6 +87,7 @@ export function LoginPage() {
         <Button type="submit" size="lg" busy={busy}>Sign in</Button>
       </form>
       <p className="mt-6 text-base text-sub">Forgot your password? Ask a Vision Club organiser to reset it.</p>
+      <p className="mt-2 text-base text-sub">Exam soon? <Link to="/system-check" className="font-semibold">Check your laptop</Link></p>
       {cfg.data?.selfRegistration && (
         <p className="mt-7 border-t border-line pt-6 text-base">New here? <Link to="/register" className="font-semibold">Create an account</Link></p>
       )}

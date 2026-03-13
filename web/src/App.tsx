@@ -1,3 +1,4 @@
+import { SystemCheckPage } from './pages/SystemCheck';
 import { Suspense, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './lib/auth';
@@ -36,6 +37,7 @@ export function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/system-check" element={<SystemCheckPage />} />
         <Route path="/" element={<Protected><Home /></Protected>} />
         <Route path="/account" element={<Protected><AccountPage /></Protected>} />
         <Route path="/exams/:id" element={<Protected><ExamLobbyPage /></Protected>} />
