@@ -9,6 +9,9 @@ import { HttpError, conflict, idParam, notFound, parse } from '../lib/http.js';
 import { settingsOf } from '../proctoring/rules.js';
 import { toNum } from '../lib/util.js';
 import { phaseOf } from './phase.js';
+import { limitPerUser } from '../lib/rate-limit.js';
+import { ipAllowed } from '../access/ip.js';
+import { checkPassword } from '../auth/password.js';
 import { optionsFor } from '../questions/load.js';
 
 export const assessmentsRouter = Router();
@@ -21,6 +24,17 @@ export async function registeredAssessment(assessmentId: string, userId: string)
     .where(and(eq(assessments.id, assessmentId), sql`${assessments.status} IN ('PUBLISHED','ARCHIVED')`));
   if (!row) throw notFound('That exam');
   return row.a;
+}
+
+/** The exam's door rules: the right network, and the exam password if there is one. */
+export async function checkAccess(a: typeof assessments.$inferSelect, ip: string | undefined, password?: string) {
+  if (!ipAllowed(a.allowedIps, ip)) {
+    throw new HttpError(403, 'NETWORK_NOT_ALLOWED', 'This exam can only be taken from the approved network (for example the college lab). Ask an organiser.');
+  }
+  if (a.accessPasswordHash) {
+    if (!password) throw new HttpError(403, 'PASSWORD_REQUIRED', 'Enter the exam password. The invigilator will tell you.');
+    if (!(await checkPassword(password.trim(), a.accessPasswordHash))) throw new HttpError(403, 'PASSWORD_WRONG', 'That exam password is not right.');
+  }
 }
 
 const attemptSummary = (t: typeof attempts.$inferSelect | null) => t && ({
@@ -39,9 +53,9 @@ assessmentsRouter.get('/', async (req, res) => {
     serverNow: now,
     assessments: rows.map(({ a, t }) => ({
       id: a.id, title: a.title, startsAt: a.startsAt, endsAt: a.endsAt, durationMinutes: a.durationMinutes,
-      phase: phaseOf(a, now), resultsPublished: a.resultsPublished,
+      phase: phaseOf(a, now), resultsPublished: a.resultsPublished || (a.practice && !!t?.submittedAt),
       attempt: attemptSummary(t),
-      score: a.resultsPublished && t?.score != null ? toNum(t.score) : null,
+      score: (a.resultsPublished || a.practice) && t?.score != null ? toNum(t.score) : null,
     })),
   });
 });
@@ -91,17 +105,22 @@ assessmentsRouter.get('/:id', async (req, res) => {
       totalMarks: perStudent < qs.length ? Math.round(avgMarks * perStudent) : qs.reduce((s, q) => s + toNum(q.marks), 0),
       sections: secs.map((s) => ({ title: s.title, durationMinutes: s.durationMinutes })),
       negativeMarking: qs.some((q) => toNum(q.negative) > 0),
+      needsPassword: !!a.accessPasswordHash, practice: a.practice, certificate: !!a.certificate,
+      networkOk: ipAllowed(a.allowedIps, req.ip), restrictedNetwork: !!a.allowedIps.trim(),
     },
     attempt: attemptSummary(t ?? null),
   });
 });
 
-assessmentsRouter.post('/:id/start', async (req, res) => {
+// Rate limited so the exam password cannot be guessed by trying many.
+assessmentsRouter.post('/:id/start', limitPerUser(10, 60_000, 'start'), async (req, res) => {
   const a = await registeredAssessment(idParam(req), req.user!.id);
   const userId = req.user!.id;
 
+  const { password } = parse(z.object({ password: z.string().max(100).optional() }).strict(), req.body ?? {});
   const [existing] = await db.select().from(attempts).where(and(eq(attempts.assessmentId, a.id), eq(attempts.userId, userId)));
   if (existing) return res.json({ attemptId: existing.id });
+  await checkAccess(a, req.ip, password);
 
   const phase = phaseOf(a);
   if (phase === 'UPCOMING') throw conflict('NOT_STARTED_YET', 'This exam has not started yet.');
