@@ -18,7 +18,7 @@ export const ROLES = ['ADMIN', 'PARTICIPANT'] as const;
 export const QUESTION_TYPES = ['SINGLE', 'MULTIPLE', 'NUMERIC', 'TEXT', 'CODING'] as const;
 /** How many questions of each difficulty to pick at random for each student. */
 export type Pick = { EASY?: number; MEDIUM?: number; HARD?: number };
-export const LANGUAGES = ['C', 'CPP', 'JAVA', 'PYTHON'] as const;
+export const LANGUAGES = ['C', 'CPP', 'JAVA', 'PYTHON', 'JAVASCRIPT'] as const;
 export const VERDICTS = ['ACCEPTED', 'WRONG_ANSWER', 'COMPILATION_ERROR', 'RUNTIME_ERROR',
   'TIME_LIMIT', 'MEMORY_LIMIT', 'JUDGE_ERROR'] as const;
 
@@ -62,6 +62,13 @@ export const assessments = pgTable('assessments', {
   pick: jsonb('pick').$type<Pick>(),
   // Anti-cheat rules for this exam. See src/proctoring/rules.ts for every setting.
   proctoring: jsonb('proctoring').$type<Proctoring>().notNull().default({}),
+  // Who may start: allowed networks (one IP or CIDR range per line, empty = anywhere) and an optional exam password.
+  allowedIps: text('allowed_ips').notNull().default(''),
+  accessPasswordHash: text('access_password_hash'),
+  // Practice mode: students may check each answer straight away and see their result when they finish.
+  practice: boolean('practice').notNull().default(false),
+  // Certificates: null = none. Otherwise who gets one once results are published.
+  certificate: jsonb('certificate').$type<CertificateRule>(),
   resultsPublished: boolean('results_published').notNull().default(false),
   createdBy: uuid('created_by').notNull().references(() => users.id),
   createdAt: ts('created_at').notNull().defaultNow(),
@@ -143,6 +150,7 @@ export const testCases = pgTable('test_cases', {
   weight: num('weight', 6).notNull().default('1'),
 }, (t) => [index('test_cases_question_idx').on(t.questionId), check('test_cases_weight_check', sql`${t.weight} >= 0`)]);
 
+export type CertificateRule = { minPercent?: number | null; topN?: number | null; signedBy?: string };
 export type Proctoring = Partial<import('../proctoring/rules.js').ProctoringSettings>;
 
 // The paper: this student's question order, and option order for each question.
@@ -177,6 +185,8 @@ export const attempts = pgTable('attempts', {
   adminMessage: text('admin_message'),
   adminMessageAt: ts('admin_message_at'),
   disqualified: boolean('disqualified').notNull().default(false),
+  // Seconds spent on each question, sent by the exam screen (for the analytics page).
+  questionTimes: jsonb('question_times').$type<Record<string, number>>().notNull().default({}),
   reviewNote: text('review_note'),
   score: num('score', 7),
   solvedCount: integer('solved_count').notNull().default(0),
@@ -216,6 +226,7 @@ export const submissions = pgTable('submissions', {
   sampleOnly: boolean('sample_only').notNull(), // true for "Run", false for "Submit"
   language: text('language', { enum: LANGUAGES }).notNull(),
   code: text('code').notNull(),
+  customInput: text('custom_input'), // "Run with my input": no expected output, the student just sees what it prints
   status: text('status', { enum: ['QUEUED', 'RUNNING', ...VERDICTS] }).notNull().default('QUEUED'),
   claimId: uuid('claim_id'),
   claimedUntil: ts('claimed_until'),
@@ -267,6 +278,39 @@ export const similarityPairs = pgTable('similarity_pairs', {
   detail: jsonb('detail').notNull().default({}),
   createdAt: ts('created_at').notNull().defaultNow(),
 }, (t) => [index('similarity_assessment_idx').on(t.assessmentId, t.similarity.desc())]);
+
+// 15. Reusable questions, kept outside any exam. `data` is the same shape an admin sends to create a question.
+export const bankQuestions = pgTable('bank_questions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  type: text('type', { enum: QUESTION_TYPES }).notNull(),
+  title: text('title').notNull(),
+  topic: text('topic').notNull().default(''),
+  difficulty: text('difficulty', { enum: ['EASY', 'MEDIUM', 'HARD'] }).notNull().default('MEDIUM'),
+  tags: text('tags').array().notNull().default(sql`'{}'::text[]`),
+  data: jsonb('data').$type<import('../questions/input.js').QuestionInput>().notNull(),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: ts('created_at').notNull().defaultNow(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+}, (t) => [index('bank_questions_created_idx').on(t.createdAt.desc())]);
+
+// 16. Notices an admin sends to everyone in an exam while it runs.
+export const announcements = pgTable('announcements', {
+  id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+  assessmentId: uuid('assessment_id').notNull().references(() => assessments.id, { onDelete: 'cascade' }),
+  body: text('body').notNull(),
+  createdAt: ts('created_at').notNull().defaultNow(),
+}, (t) => [index('announcements_assessment_idx').on(t.assessmentId, t.createdAt)]);
+
+// 17. "Report a problem" from a student during the exam (a wrong question, a broken test…).
+export const issues = pgTable('issues', {
+  id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+  attemptId: uuid('attempt_id').notNull().references(() => attempts.id, { onDelete: 'cascade' }),
+  questionId: uuid('question_id').references(() => questions.id, { onDelete: 'set null' }),
+  body: text('body').notNull(),
+  reply: text('reply'),
+  resolved: boolean('resolved').notNull().default(false),
+  createdAt: ts('created_at').notNull().defaultNow(),
+}, (t) => [index('issues_attempt_idx').on(t.attemptId)]);
 
 // 11. What admins did, and when
 export const adminLog = pgTable('admin_log', {
