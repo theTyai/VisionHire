@@ -53,7 +53,7 @@ export function ProctoringCard({ value: p, onChange }: Props) {
       <div>
         <h3 className="mb-1 font-bold">Camera and screen</h3>
         <div className="grid grid-cols-2 gap-x-6 max-sm:grid-cols-1">
-          <Checkbox label="Webcam snapshots" hint="A small photo at random moments. Kept 30 days after results." checked={p.webcam} onChange={(v) => set('webcam', v)} />
+          <Checkbox label="Webcam snapshots" hint="A small photo at random moments. Deleted 30 days after the exam closes." checked={p.webcam} onChange={(v) => set('webcam', v)} />
           <Checkbox label="Face checks" hint="Flags no face or two faces. Runs in the student's browser." checked={p.faceDetection} onChange={(v) => set('faceDetection', v)} />
           <Checkbox label="Screen sharing" hint="A screenshot about once a minute. For strict exams on laptops." checked={p.screenShare} onChange={(v) => set('screenShare', v)} />
         </div>

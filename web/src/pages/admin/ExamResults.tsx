@@ -6,6 +6,7 @@ import { LANGUAGE_NAMES, VERDICT_TEXT, type Language } from '../../lib/types';
 import { Button, Card, Empty, ErrorBox, Loading, Modal, Notice } from '../../components/ui';
 import type { AdminExamDetail } from './Exam';
 import { Link } from 'react-router-dom';
+import { PlagiarismPanel } from './Plagiarism';
 
 type Row = { rank: number; user_id: string; name: string; email: string; scholar_no: string | null; score: number; solved_count: number; minutes: number; submit_reason: string; tab_switches: number; integrity_score: number; disqualified: boolean; attempt_id: string; plagiarism?: number | null };
 type Results = { published: boolean; pendingJudging: number; stats: { count: number; average: number; highest: number; lowest: number; passed: number | null }; rows: Row[] };
@@ -72,6 +73,7 @@ export function ExamResults({ exam }: { exam: AdminExamDetail }) {
           </table>
         </div>
       )}
+      <PlagiarismPanel examId={id} />
       {showSubs && <SubmissionsDialog examId={id} onClose={() => setShowSubs(false)} />}
     </div>
   );
