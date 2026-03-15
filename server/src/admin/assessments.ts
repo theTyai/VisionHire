@@ -11,6 +11,8 @@ import { phaseOf } from '../assessments/phase.js';
 import { optionsFor, testsFor } from '../questions/load.js';
 import { parseQuestionCsv } from '../questions/import.js';
 import { PRESETS, proctoringSettings } from '../proctoring/rules.js';
+import { badIpLines } from '../access/ip.js';
+import { hashPassword } from '../auth/password.js';
 import { questionInput, questionProblems, type QuestionInput } from '../questions/input.js';
 
 export const adminAssessmentsRouter = Router();
@@ -34,12 +36,32 @@ const settings = z.object({
   shuffleOptions: z.boolean().default(true),
   proctoring: proctoringSettings.default(PRESETS.OFF),
   pick: pickInput.nullable().default(null),
+  allowedIps: z.string().max(5000).default('').superRefine((t, ctx) => {
+    const bad = badIpLines(t);
+    if (bad.length) ctx.addIssue({ code: 'custom', message: `Not a valid IP address or range: ${bad.join(', ')}. Write one per line, like 10.1.2.0/24.` });
+  }),
+  // Leave out to keep the current password, '' to remove it.
+  accessPassword: z.string().max(100).optional(),
+  practice: z.boolean().default(false),
+  certificate: z.object({
+    minPercent: z.coerce.number().min(0).max(100).nullable().default(null),
+    topN: z.coerce.number().int().min(1).max(10000).nullable().default(null),
+    signedBy: z.string().trim().max(100).default(''),
+  }).strict().nullable().default(null),
 }).strict().refine((s) => !s.startsAt || !s.endsAt || s.endsAt > s.startsAt, {
   message: 'The exam must close after it opens.', path: ['endsAt'],
 });
 
-const toRow = (s: z.infer<typeof settings>) => ({
-  ...s, passingMarks: s.passingMarks == null ? null : money(s.passingMarks),
+async function toRow({ accessPassword, ...s }: z.infer<typeof settings>) {
+  return {
+    ...s, passingMarks: s.passingMarks == null ? null : money(s.passingMarks),
+    ...(accessPassword === undefined ? {} : { accessPasswordHash: accessPassword.trim() ? await hashPassword(accessPassword.trim()) : null }),
+  };
+}
+
+/** The exam as admins see it. The password itself is never sent back, only whether there is one. */
+export const publicAssessment = ({ accessPasswordHash, ...a }: typeof assessments.$inferSelect) => ({
+  ...a, hasPassword: !!accessPasswordHash, phase: phaseOf(a),
 });
 
 export async function getAssessment(id: string) {
@@ -62,15 +84,15 @@ adminAssessmentsRouter.get('/', async (_req, res) => {
   }).from(assessments).orderBy(desc(assessments.createdAt));
   res.json({
     serverNow: new Date(),
-    assessments: rows.map(({ a, ...counts }) => ({ ...a, phase: phaseOf(a), ...counts })),
+    assessments: rows.map(({ a, ...counts }) => ({ ...publicAssessment(a), ...counts })),
   });
 });
 
 adminAssessmentsRouter.post('/', async (req, res) => {
   const body = parse(settings, req.body);
-  const [a] = await db.insert(assessments).values({ ...toRow(body), joinCode: makeCode(), createdBy: req.user!.id }).returning();
+  const [a] = await db.insert(assessments).values({ ...(await toRow(body)), joinCode: makeCode(), createdBy: req.user!.id }).returning();
   await logAdmin(req.user!.id, 'assessment.create', a.id, { title: a.title });
-  res.status(201).json({ assessment: a });
+  res.status(201).json({ assessment: publicAssessment(a) });
 });
 
 adminAssessmentsRouter.get('/:id', async (req, res) => {
@@ -81,7 +103,7 @@ adminAssessmentsRouter.get('/:id', async (req, res) => {
   const secs = await db.select().from(sections).where(eq(sections.assessmentId, a.id)).orderBy(asc(sections.position));
   res.json({
     serverNow: new Date(),
-    assessment: { ...a, phase: phaseOf(a) },
+    assessment: publicAssessment(a),
     sections: secs,
     attempts: await attemptCount(a.id),
     questions: qs.map((q) => ({
@@ -98,9 +120,9 @@ adminAssessmentsRouter.patch('/:id', async (req, res) => {
   if (a.status === 'PUBLISHED' && (!body.startsAt || !body.endsAt)) {
     throw badRequest('A published exam needs an opening and closing time.');
   }
-  const [updated] = await db.update(assessments).set(toRow(body)).where(eq(assessments.id, a.id)).returning();
+  const [updated] = await db.update(assessments).set(await toRow(body)).where(eq(assessments.id, a.id)).returning();
   await logAdmin(req.user!.id, 'assessment.update', a.id, { title: body.title });
-  res.json({ assessment: updated });
+  res.json({ assessment: publicAssessment(updated) });
 });
 
 /** The final check before publishing. Each line is something that needs fixing. */
@@ -173,7 +195,7 @@ adminAssessmentsRouter.post('/:id/status', async (req, res) => {
   }
   const [updated] = await db.update(assessments).set({ status }).where(eq(assessments.id, a.id)).returning();
   await logAdmin(req.user!.id, `assessment.${status.toLowerCase()}`, a.id);
-  res.json({ assessment: updated });
+  res.json({ assessment: publicAssessment(updated) });
 });
 
 adminAssessmentsRouter.delete('/:id', async (req, res) => {
@@ -213,7 +235,7 @@ adminAssessmentsRouter.post('/:id/copy', async (req, res) => {
     return n;
   });
   await logAdmin(req.user!.id, 'assessment.copy', copy.id, { from: a.id });
-  res.status(201).json({ assessment: copy });
+  res.status(201).json({ assessment: publicAssessment(copy) });
 });
 
 // ---------- Questions ----------
@@ -247,8 +269,16 @@ const questionRow = (q: QuestionInput) => ({
   answerKey: q.answerKey, tolerance: String(q.tolerance), sectionId: q.sectionId,
 });
 
-async function addQuestions(assessmentId: string, list: QuestionInput[]) {
+/** A question can only go into a section of its own exam. */
+async function checkSection(tx: Tx, assessmentId: string, sectionId: string | null) {
+  if (!sectionId) return;
+  const [sec] = await tx.select({ id: sections.id }).from(sections).where(and(eq(sections.id, sectionId), eq(sections.assessmentId, assessmentId)));
+  if (!sec) throw badRequest('That section is not part of this exam.');
+}
+
+export async function addQuestions(assessmentId: string, list: QuestionInput[]) {
   return db.transaction(async (tx) => {
+    for (const id of new Set(list.map((q) => q.sectionId))) await checkSection(tx, assessmentId, id);
     if ((await attemptCount(assessmentId, tx)) > 0) {
       throw conflict('HAS_ATTEMPTS', 'Students have started this exam, so questions cannot be added or removed.');
     }
@@ -280,6 +310,7 @@ adminAssessmentsRouter.put('/:id/questions/:questionId', async (req, res) => {
     const [cur] = await tx.select().from(questions).where(and(eq(questions.id, questionId), eq(questions.assessmentId, a.id)));
     if (!cur) throw notFound('That question');
     const started = (await attemptCount(a.id, tx)) > 0;
+    await checkSection(tx, a.id, q.sectionId);
     if (started && cur.type !== q.type) throw conflict('HAS_ATTEMPTS', 'Students have started this exam, so the question type cannot change.');
     await tx.update(questions).set(questionRow(q)).where(eq(questions.id, questionId));
     await writeChildren(tx, questionId, q, started);
