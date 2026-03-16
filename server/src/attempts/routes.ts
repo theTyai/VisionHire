@@ -10,8 +10,11 @@ import { limitPerUser } from '../lib/rate-limit.js';
 import { toNum } from '../lib/util.js';
 import { optionsFor, testsFor } from '../questions/load.js';
 import { advanceSection, finalizeAttempt } from './finalize.js';
+import { choiceMarks, typedMarks } from './scoring.js';
 import { CLIENT_EVENTS, settingsOf } from '../proctoring/rules.js';
 import { noteIp, recordEvents, serverEvent } from '../proctoring/events.js';
+import { ipAllowed } from '../access/ip.js';
+import { announcementsFor } from '../admin/announcements.js';
 
 export const attemptsRouter = Router();
 
@@ -33,6 +36,9 @@ attemptsRouter.post('/:id/open', async (req, res) => {
   const { clientId } = parse(z.object({ clientId: z.string().max(64).optional() }).strict(), req.body ?? {});
   const [a] = await db.select().from(assessments).where(eq(assessments.id, t.assessmentId));
   let deviceNo = t.deviceNo;
+  if (!t.submittedAt && !ipAllowed(a.allowedIps, req.ip)) {
+    throw new HttpError(403, 'NETWORK_NOT_ALLOWED', 'This exam can only be taken from the approved network (for example the college lab). Ask an organiser.');
+  }
   if (!t.submittedAt) {
     const [u] = await db.update(attempts).set({ deviceNo: sql`${attempts.deviceNo} + 1`, lastSeenAt: new Date(), clientId: clientId ?? t.clientId })
       .where(eq(attempts.id, t.id)).returning({ deviceNo: attempts.deviceNo });
@@ -66,7 +72,8 @@ attemptsRouter.post('/:id/open', async (req, res) => {
       id: t.id, deviceNo, endsAt: t.endsAt, startedAt: t.startedAt, submittedAt: t.submittedAt, submitReason: t.submitReason,
       sections: t.sections, currentSection: t.currentSection, sectionEndsAt: t.sectionEndsAt,
     },
-    assessment: { id: a.id, title: a.title, durationMinutes: a.durationMinutes, proctoring: settingsOf(a.proctoring) },
+    assessment: { id: a.id, title: a.title, durationMinutes: a.durationMinutes, proctoring: settingsOf(a.proctoring), practice: a.practice },
+    announcements: await announcementsFor(a.id),
     user: { name: req.user!.name, scholarNo: req.user!.scholarNo },
     paper,
     answers: saved.map((s) => ({
@@ -85,6 +92,7 @@ attemptsRouter.get('/:id/state', async (req, res) => {
   if (!t) throw notFound('That attempt');
   await noteIp(t, req.ip);
   res.json({
+    announcements: await announcementsFor(t.assessmentId),
     serverNow: new Date(), endsAt: t.endsAt, submittedAt: t.submittedAt, deviceNo: t.deviceNo, submitReason: t.submitReason,
     currentSection: t.currentSection, sectionEndsAt: t.sectionEndsAt,
     adminMessage: t.adminMessage, adminMessageAt: t.adminMessageAt,
@@ -194,6 +202,45 @@ attemptsRouter.post('/:id/next-section', async (req, res) => {
   res.json({ currentSection: after.currentSection, sectionEndsAt: after.sectionEndsAt, submittedAt: after.submittedAt, submitReason: after.submitReason });
 });
 
+/**
+ * Time spent on each question, sent by the exam screen every 30 seconds as "seconds since last time".
+ * Only used for the analytics page, so it is kept simple: add the numbers up.
+ */
+attemptsRouter.post('/:id/times', limitPerUser(30, 60_000, 'times'), async (req, res) => {
+  const t = await ownAttempt(idParam(req), req.user!.id);
+  const { times } = parse(z.object({ times: z.record(z.string().uuid(), z.number().min(0).max(600)) }).strict(), req.body);
+  if (t.submittedAt) return res.status(204).end();
+  const merged = { ...t.questionTimes };
+  for (const [qid, sec] of Object.entries(times)) {
+    if (t.paper.some((p) => p.questionId === qid)) merged[qid] = Math.round((merged[qid] ?? 0) + sec);
+  }
+  await db.update(attempts).set({ questionTimes: merged }).where(eq(attempts.id, t.id));
+  res.status(204).end();
+});
+
+/**
+ * Practice mode only: "Check answer". Says whether the answer is right and shows the right one.
+ * Never available in a normal exam (it would give the answers away).
+ */
+attemptsRouter.post('/:id/questions/:questionId/check', limitPerUser(60, 60_000, 'check'), async (req, res) => {
+  const t = await ownAttempt(idParam(req), req.user!.id);
+  const questionId = idParam(req, 'questionId');
+  const body = parse(z.object({ selected: z.array(z.string().uuid()).max(10).default([]), text: z.string().max(2000).default('') }).strict(), req.body);
+  const [a] = await db.select({ practice: assessments.practice }).from(assessments).where(eq(assessments.id, t.assessmentId));
+  if (!a.practice) throw conflict('NOT_PRACTICE', 'Answers can only be checked in practice mode.');
+  if (!t.paper.some((p) => p.questionId === questionId)) throw notFound('That question');
+  const [q] = await db.select().from(questions).where(eq(questions.id, questionId));
+  if (q.type === 'CODING') throw conflict('USE_RUN', 'Use Run and Submit for coding questions.');
+  const shape = { type: q.type, marks: 1, negative: 0, partial: false };
+  if (q.type === 'SINGLE' || q.type === 'MULTIPLE') {
+    const correct = ((await optionsFor([q.id])).get(q.id) ?? []).filter((o) => o.isCorrect).map((o) => o.id);
+    return res.json({ correct: choiceMarks(shape, body.selected, correct) === 1, correctOptionIds: correct });
+  }
+  const right = typedMarks(shape, body.text, q.answerKey, toNum(q.tolerance)) === 1;
+  const shown = q.type === 'NUMERIC' ? (toNum(q.tolerance) ? `${q.answerKey} (± ${toNum(q.tolerance)})` : q.answerKey) : q.answerKey.split('\n')[0];
+  res.json({ correct: right, answer: shown });
+});
+
 attemptsRouter.post('/:id/submit', async (req, res) => {
   const t = await ownAttempt(idParam(req), req.user!.id);
   const { device } = parse(z.object({ device: z.number().int().positive() }).strict(), req.body);
@@ -211,6 +258,8 @@ const codeBody = z.object({
   requestId: z.string().uuid(),
   language: z.enum(LANGUAGES),
   code: z.string().min(1, 'Write some code first.').max(65536),
+  // Only for Run: the student's own input. Nothing is compared; they just see what the program prints.
+  customInput: z.string().max(65536).optional(),
 }).strict();
 
 function codeRoute(sampleOnly: boolean) {
@@ -242,6 +291,7 @@ function codeRoute(sampleOnly: boolean) {
     // Same requestId twice (double click, retry) is stored once.
     await db.insert(submissions).values({
       requestId: body.requestId, attemptId, questionId, sampleOnly, language: body.language, code: body.code,
+      customInput: sampleOnly ? body.customInput ?? null : null,
     }).onConflictDoNothing();
     const [s] = await db.select({ id: submissions.id }).from(submissions)
       .where(and(eq(submissions.attemptId, attemptId), eq(submissions.requestId, body.requestId)));
@@ -272,7 +322,7 @@ type Detail = { tests?: { verdict: string; timeMs?: number; memoryKb?: number; o
 export function publicSubmission(s: typeof submissions.$inferSelect) {
   const d = (s.details ?? {}) as Detail;
   return {
-    id: s.id, sampleOnly: s.sampleOnly, language: s.language, status: s.status, passed: s.passed, total: s.total,
+    id: s.id, sampleOnly: s.sampleOnly, custom: s.customInput != null, language: s.language, status: s.status, passed: s.passed, total: s.total,
     marks: s.marks == null ? null : toNum(s.marks), createdAt: s.createdAt, judgedAt: s.judgedAt,
     compileOutput: d.compileOutput?.slice(0, 4000) ?? null,
     tests: (d.tests ?? []).map((x) => ({
