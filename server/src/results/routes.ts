@@ -38,7 +38,8 @@ export const resultsRouter = Router();
 
 resultsRouter.get('/:id/result', async (req, res) => {
   const a = await registeredAssessment(idParam(req), req.user!.id);
-  if (!a.resultsPublished) throw new HttpError(403, 'RESULTS_NOT_PUBLISHED', 'Results are not published yet.');
+  // Practice mode: students see their own result as soon as they finish.
+  if (!a.resultsPublished && !a.practice) throw new HttpError(403, 'RESULTS_NOT_PUBLISHED', 'Results are not published yet.');
   const [t] = await db.select().from(attempts).where(and(eq(attempts.assessmentId, a.id), eq(attempts.userId, req.user!.id)));
   if (!t?.submittedAt) return res.json({ attempted: false });
   const qids = t.paper.map((p) => p.questionId);
@@ -74,9 +75,38 @@ resultsRouter.get('/:id/result', async (req, res) => {
   });
 });
 
+/** Who gets a certificate: every rule the admin set must be met (for example "60 % or more" and "top 10"). */
+export function earnsCertificate(rule: { minPercent?: number | null; topN?: number | null }, percent: number, rank: number) {
+  if (rule.minPercent == null && rule.topN == null) return true; // a certificate for everyone who finished
+  if (rule.minPercent != null && percent < rule.minPercent) return false;
+  if (rule.topN != null && rank > rule.topN) return false;
+  return true;
+}
+
+resultsRouter.get('/:id/certificate', async (req, res) => {
+  const a = await registeredAssessment(idParam(req), req.user!.id);
+  if (!a.certificate) throw new HttpError(404, 'NO_CERTIFICATE', 'This exam does not give certificates.');
+  if (!a.resultsPublished) throw new HttpError(403, 'RESULTS_NOT_PUBLISHED', 'Certificates appear when results are published.');
+  const [t] = await db.select().from(attempts).where(and(eq(attempts.assessmentId, a.id), eq(attempts.userId, req.user!.id)));
+  if (!t?.submittedAt || t.disqualified) throw new HttpError(403, 'NOT_ELIGIBLE', 'No certificate for this exam.');
+  const qids = t.paper.map((p) => p.questionId);
+  const qs = qids.length ? await db.select({ marks: questions.marks }).from(questions).where(inArray(questions.id, qids)) : [];
+  const totalMarks = qs.reduce((s, q) => s + toNum(q.marks), 0);
+  const ranks = await ranking(a.id);
+  const rank = ranks.find((r) => r.attempt_id === t.id)?.rank ?? ranks.length;
+  const percent = totalMarks ? (toNum(t.score) / totalMarks) * 100 : 0;
+  if (!earnsCertificate(a.certificate, percent, rank)) throw new HttpError(403, 'NOT_ELIGIBLE', 'Your score did not reach the certificate mark this time.');
+  res.json({
+    name: req.user!.name, scholarNo: req.user!.scholarNo, title: a.title,
+    score: toNum(t.score), totalMarks, percent: Math.round(percent * 10) / 10, rank, outOf: ranks.length,
+    date: a.endsAt ?? t.submittedAt, signedBy: a.certificate.signedBy ?? '',
+    certificateNo: t.id.slice(0, 8).toUpperCase(),
+  });
+});
+
 resultsRouter.get('/:id/leaderboard', async (req, res) => {
   const a = await registeredAssessment(idParam(req), req.user!.id);
-  if (!a.resultsPublished) throw new HttpError(403, 'RESULTS_NOT_PUBLISHED', 'The leaderboard appears when results are published.');
+  if (!a.resultsPublished && !a.practice) throw new HttpError(403, 'RESULTS_NOT_PUBLISHED', 'The leaderboard appears when results are published.');
   const rows = await ranking(a.id);
   res.json({
     title: a.title,
