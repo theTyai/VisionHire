@@ -1,6 +1,6 @@
 // How to compile and run each language inside the sandbox.
 // Java and Python are slower than C and C++, so they get more time (a common contest rule).
-export type Language = 'C' | 'CPP' | 'JAVA' | 'PYTHON';
+export type Language = 'C' | 'CPP' | 'JAVA' | 'PYTHON' | 'JAVASCRIPT';
 
 export type LanguageSpec = {
   file: string;
@@ -36,5 +36,13 @@ export const LANGUAGES: Record<Language, LanguageSpec> = {
     compile: [process.env.PYTHON_BIN ?? '/usr/bin/python3', '-c', "import py_compile,sys; py_compile.compile('main.py', doraise=True)"],
     run: () => [process.env.PYTHON_BIN ?? '/usr/bin/python3', '-S', 'main.py'],
     timeFactor: 3, extraTimeMs: 0, processes: 1, extraMemoryMb: 32,
+  },
+  // Node.js. "Compiling" is only a syntax check, so a typo shows as a compile error, not a crash.
+  // Node starts a few helper threads of its own, so it needs more than one process slot.
+  JAVASCRIPT: {
+    file: 'main.js',
+    compile: [process.env.NODE_BIN ?? '/usr/bin/node', '--check', 'main.js'],
+    run: (mb) => [process.env.NODE_BIN ?? '/usr/bin/node', `--max-old-space-size=${mb}`, 'main.js'],
+    timeFactor: 2, extraTimeMs: 200, processes: 16, extraMemoryMb: 64,
   },
 };

@@ -52,7 +52,7 @@ judgeRouter.post('/claim', async (_req, res) => {
         WHERE status = 'QUEUED' OR (status = 'RUNNING' AND claimed_until < now())
         ORDER BY sample_only DESC, created_at
         LIMIT 1 FOR UPDATE SKIP LOCKED)
-      RETURNING id, question_id, sample_only, language, code`, [claimId]);
+      RETURNING id, question_id, sample_only, language, code, custom_input`, [claimId]);
     await client.query('COMMIT');
     const s = rows[0];
     if (!s) return res.status(204).end();
@@ -62,7 +62,10 @@ judgeRouter.post('/claim', async (_req, res) => {
     res.json({
       id: s.id, claimId, language: s.language, code: s.code, sampleOnly: s.sample_only,
       timeLimitMs: q.timeLimitMs, memoryLimitMb: q.memoryLimitMb,
-      tests: chosen.map((t) => ({ input: t.input, expected: t.expected, sample: t.isSample })),
+      // "Run with my input" is one test with no expected output.
+      tests: s.custom_input != null
+        ? [{ input: s.custom_input, expected: null, sample: true }]
+        : chosen.map((t) => ({ input: t.input, expected: t.expected, sample: t.isSample })),
     });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -98,7 +101,9 @@ judgeRouter.post('/result/:id', async (req, res) => {
 
   const [q] = await db.select().from(questions).where(eq(questions.id, s.questionId));
   const all = (await testsFor([s.questionId])).get(s.questionId) ?? [];
-  const tests = s.sampleOnly ? all.filter((t) => t.isSample) : all;
+  const tests = s.customInput != null
+    ? [{ isSample: true, weight: '0' }]
+    : s.sampleOnly ? all.filter((t) => t.isSample) : all;
   if (!body.compileError && body.tests.length !== tests.length) {
     throw new HttpError(400, 'WRONG_COUNT', 'Result count does not match the tests.');
   }

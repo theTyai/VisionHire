@@ -6,7 +6,8 @@ import type { Box, Meta } from './sandbox.js';
 export type Job = {
   id: string; claimId: string; language: Language; code: string; sampleOnly: boolean;
   timeLimitMs: number; memoryLimitMb: number;
-  tests: { input: string; expected: string; sample: boolean }[];
+  // expected is null for "Run with my input": there is nothing to compare, the student just sees the output.
+  tests: { input: string; expected: string | null; sample: boolean }[];
 };
 
 export type Verdict = 'ACCEPTED' | 'WRONG_ANSWER' | 'RUNTIME_ERROR' | 'TIME_LIMIT' | 'MEMORY_LIMIT' | 'JUDGE_ERROR';
@@ -50,7 +51,7 @@ export async function judge(job: Job, box: Box): Promise<JobResult> {
       await box.write('input.txt', test.input);
       const r = await box.exec(lang.run(job.memoryLimitMb), { timeMs, memoryMb, processes: lang.processes, stdinFile: 'input.txt' });
       let verdict = verdictFromMeta(r.meta, memoryMb * 1024);
-      if (!verdict) verdict = sameOutput(r.stdout, test.expected) ? 'ACCEPTED' : 'WRONG_ANSWER';
+      if (!verdict) verdict = test.expected === null || sameOutput(r.stdout, test.expected) ? 'ACCEPTED' : 'WRONG_ANSWER';
       if (verdict === 'TIME_LIMIT') timeouts++;
       results.push({
         verdict,
