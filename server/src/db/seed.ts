@@ -2,7 +2,7 @@
 // MCQ, multiple-select and a coding question. Never run this on the real server.
 import { eq } from 'drizzle-orm';
 import { db, pool } from './client.js';
-import { assessments, options, questions, registrations, sections, testCases, users } from './schema.js';
+import { assessments, bankQuestions, options, questions, registrations, sections, testCases, users } from './schema.js';
 import { hashPassword } from '../auth/password.js';
 
 if (process.env.NODE_ENV === 'production') {
@@ -100,8 +100,48 @@ if (!existing2.length) {
   await db.insert(registrations).values(students.map((s) => ({ assessmentId: a.id, userId: s.id })));
 }
 
+// A third demo: practice mode (check each answer, see the result at once) with a certificate.
+const existing3 = await db.select().from(assessments).where(eq(assessments.joinCode, 'PRAC01'));
+if (!existing3.length) {
+  const now = Date.now();
+  const [a] = await db.insert(assessments).values({
+    joinCode: 'PRAC01', title: 'Warm-up quiz (practice mode)', status: 'PUBLISHED',
+    instructionsMd: 'Practice mode: press **Check answer** to see if you are right. Your result appears as soon as you finish.',
+    startsAt: new Date(now - 5 * 60_000), endsAt: new Date(now + 7 * 24 * 3600_000), durationMinutes: 15, createdBy: admin.id,
+    practice: true, certificate: { minPercent: 50, signedBy: 'Vision Club' },
+  }).returning();
+  const quiz: [string, string, string[], number][] = [
+    ['HTTP status', 'Which status code means **Not Found**?', ['200', '301', '404', '500'], 2],
+    ['Big-O', 'Binary search on a sorted array of n items takes…', ['O(1)', 'O(log n)', 'O(n)', 'O(n log n)'], 1],
+    ['Git', 'Which command shows what changed but is not committed yet?', ['git log', 'git diff', 'git push', 'git clone'], 1],
+  ];
+  let pos = 1;
+  for (const [title, body, opts, right] of quiz) {
+    const [q] = await db.insert(questions).values({ assessmentId: a.id, type: 'SINGLE', position: pos++, title, bodyMd: body, marks: '2' }).returning();
+    await db.insert(options).values(opts.map((o, i) => ({ questionId: q.id, position: i + 1, bodyMd: o, isCorrect: i === right })));
+  }
+  await db.insert(questions).values({ assessmentId: a.id, type: 'NUMERIC', position: pos++, title: 'Bits', bodyMd: 'How many bits are in one byte?', marks: '2', answerKey: '8' });
+  await db.insert(registrations).values(students.map((s) => ({ assessmentId: a.id, userId: s.id })));
+}
+
+// A few questions in the question bank, ready to add to any exam.
+const [anyBank] = await db.select({ id: bankQuestions.id }).from(bankQuestions).limit(1);
+if (!anyBank) {
+  const base = { negativeMarks: 0, partialMarks: false, timeLimitMs: 2000, memoryLimitMb: 256, answerKey: '', tolerance: 0, sectionId: null, options: [], tests: [] };
+  const bank = [
+    { tags: ['dsa', 'arrays'], q: { ...base, type: 'SINGLE' as const, title: 'Array access', bodyMd: 'Reading `a[i]` from an array takes…', topic: 'Arrays', difficulty: 'EASY' as const, marks: 2,
+      options: [{ bodyMd: 'O(1)', isCorrect: true }, { bodyMd: 'O(log n)', isCorrect: false }, { bodyMd: 'O(n)', isCorrect: false }] } },
+    { tags: ['dsa', 'graphs'], q: { ...base, type: 'SINGLE' as const, title: 'Shortest path', bodyMd: 'Which algorithm finds shortest paths with **no negative edges**?', topic: 'Graphs', difficulty: 'MEDIUM' as const, marks: 4,
+      options: [{ bodyMd: 'Dijkstra', isCorrect: true }, { bodyMd: 'Kruskal', isCorrect: false }, { bodyMd: 'DFS', isCorrect: false }, { bodyMd: 'Prim', isCorrect: false }] } },
+    { tags: ['aptitude'], q: { ...base, type: 'NUMERIC' as const, title: 'Work and time', bodyMd: 'A can finish a job in 6 days and B in 3 days. Working together, how many days do they take?', topic: 'Aptitude', difficulty: 'MEDIUM' as const, marks: 4, answerKey: '2' } },
+    { tags: ['coding', 'easy'], q: { ...base, type: 'CODING' as const, title: 'Even or odd', bodyMd: 'Read an integer n and print `EVEN` or `ODD`.', topic: 'Basics', difficulty: 'EASY' as const, marks: 10,
+      tests: [{ input: '4\n', expected: 'EVEN\n', isSample: true, weight: 1 }, { input: '7\n', expected: 'ODD\n', isSample: false, weight: 1 }, { input: '-3\n', expected: 'ODD\n', isSample: false, weight: 1 }] } },
+  ];
+  await db.insert(bankQuestions).values(bank.map(({ q, tags }) => ({ type: q.type, title: q.title, topic: q.topic, difficulty: q.difficulty, tags, data: q, createdBy: admin.id })));
+}
+
 console.log('Demo data ready.');
 console.log('  Admin:    admin@visionclub.local / password123');
 console.log('  Students: student1@visionclub.local ... student5@visionclub.local / password123');
-console.log('  Exam join codes: DEMO24 (practice round), PLACE1 (strict, with sections)');
+console.log('  Exam join codes: DEMO24 (practice round), PLACE1 (strict, with sections), PRAC01 (practice mode + certificate)');
 await pool.end();

@@ -10,7 +10,7 @@ export const JUDGE = { authorization: 'Bearer test-judge-token-0123456789' };
 
 export async function reset() {
   await db.execute(sql`TRUNCATE users, sessions, assessments, registrations, questions, options, test_cases,
-    attempts, answers, submissions, admin_log RESTART IDENTITY CASCADE`);
+    attempts, answers, submissions, admin_log, bank_questions RESTART IDENTITY CASCADE`);
 }
 
 let n = 0;
