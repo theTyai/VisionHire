@@ -18,6 +18,9 @@ const schema = z.object({
   UPLOAD_DIR: z.string().default('uploads'),
   // Photos are deleted this many days after an exam closes.
   SNAPSHOT_KEEP_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+  // Optional: email students their sign-in details. Example: smtps://user:app-password@smtp.gmail.com:465
+  SMTP_URL: z.string().default(''),
+  SMTP_FROM: z.string().default('Vision Club <no-reply@visionclub.local>'),
 });
 
 const parsed = schema.safeParse(process.env);

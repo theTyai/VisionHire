@@ -11,8 +11,23 @@ import { makePassword } from '../lib/util.js';
 import { hashPassword } from '../auth/password.js';
 import { passwordRule } from '../auth/routes.js';
 import { getAssessment } from './assessments.js';
+import { loginEmail, mailEnabled, sendInBackground } from '../lib/mail.js';
+
+/** Emails sign-in details if the admin asked and email is set up. Returns how many were queued. */
+function emailLogins(adminId: string, people: { name: string; email: string; password: string }[]) {
+  if (!mailEnabled() || !people.length) return 0;
+  sendInBackground(people.map((p) => ({ to: p.email, ...loginEmail(p.name, p.email, p.password) })), (sent, failed) => {
+    void logAdmin(adminId, 'users.email', null, { sent, failed });
+  });
+  return people.length;
+}
+
 
 export const adminPeopleRouter = Router();
+
+adminPeopleRouter.get('/mail', (_req, res) => {
+  res.json({ enabled: mailEnabled() });
+});
 
 const personRow = z.object({
   name: z.string().trim().min(2).max(100),
@@ -81,7 +96,7 @@ function readPeopleCsv(csv: string) {
 }
 
 adminPeopleRouter.post('/users', async (req, res) => {
-  const body = parse(personRow.extend({ role: z.enum(['ADMIN', 'PARTICIPANT']).default('PARTICIPANT') }).strict(), req.body);
+  const body = parse(personRow.extend({ role: z.enum(['ADMIN', 'PARTICIPANT']).default('PARTICIPANT'), sendEmail: z.boolean().default(false) }).strict(), req.body);
   const password = makePassword();
   const [u] = await db.insert(users).values({
     name: body.name, email: body.email, scholarNo: body.scholarNo ?? null, role: body.role,
@@ -89,12 +104,15 @@ adminPeopleRouter.post('/users', async (req, res) => {
   }).onConflictDoNothing().returning();
   if (!u) throw conflict('EMAIL_TAKEN', 'That email or scholar number already has an account.');
   await logAdmin(req.user!.id, 'user.create', u.id, { role: u.role });
-  res.status(201).json({ user: userView(u), password });
+  const emailed = body.sendEmail ? emailLogins(req.user!.id, [{ name: u.name, email: u.email, password }]) : 0;
+  res.status(201).json({ user: userView(u), password, emailed });
 });
 
 adminPeopleRouter.post('/users/import', async (req, res) => {
-  const { csv } = parse(z.object({ csv: z.string().max(2_000_000) }).strict(), req.body);
-  res.status(201).json(await importPeople(readPeopleCsv(csv), req.user!.id));
+  const { csv, sendEmail } = parse(z.object({ csv: z.string().max(2_000_000), sendEmail: z.boolean().default(false) }).strict(), req.body);
+  const result = await importPeople(readPeopleCsv(csv), req.user!.id);
+  const emailed = sendEmail ? emailLogins(req.user!.id, result.created) : 0;
+  res.status(201).json({ ...result, emailed });
 });
 
 adminPeopleRouter.patch('/users/:id', async (req, res) => {
@@ -114,17 +132,18 @@ adminPeopleRouter.patch('/users/:id', async (req, res) => {
   res.json({ user: userView(u) });
 });
 
-/** Without email (decision D7), an admin resets passwords. The student must change it after signing in. */
+/** An admin resets passwords (and can email the new one, if email is set up). The student must change it after signing in. */
 adminPeopleRouter.post('/users/:id/reset-password', async (req, res) => {
   const id = idParam(req);
-  const body = parse(z.object({ password: passwordRule.optional() }).strict(), req.body ?? {});
+  const body = parse(z.object({ password: passwordRule.optional(), sendEmail: z.boolean().default(false) }).strict(), req.body ?? {});
   const password = body.password ?? makePassword();
   const [u] = await db.update(users).set({ passwordHash: await hashPassword(password), mustChangePassword: true })
-    .where(eq(users.id, id)).returning({ id: users.id });
+    .where(eq(users.id, id)).returning({ id: users.id, name: users.name, email: users.email });
   if (!u) throw notFound('That person');
   await db.delete(sessions).where(eq(sessions.userId, id));
   await logAdmin(req.user!.id, 'user.reset_password', id);
-  res.json({ password });
+  const emailed = body.sendEmail ? emailLogins(req.user!.id, [{ name: u.name, email: u.email, password }]) : 0;
+  res.json({ password, emailed });
 });
 
 // ---------- Registrations for one exam ----------
