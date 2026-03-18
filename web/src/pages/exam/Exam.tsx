@@ -3,14 +3,15 @@
 // and in the top bar only what matters: is everything saved, and how much time is left.
 import { lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { post } from '../../lib/api';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { get, post } from '../../lib/api';
 import { useNow } from '../../lib/useNow';
 import { clock, minutesWords } from '../../lib/time';
 import type { OpenAttempt, PaperQuestion } from '../../lib/types';
 import { Button, ErrorBox, Loading, Logo, Markdown, Modal } from '../../components/ui';
 import { ExamProvider, isAnswered, useExam, type Answer } from './engine';
 import { Proctor, clientId, setCurrentQuestion } from './proctor';
+import { getCurrentQuestion } from './current';
 
 const CodingPage = lazy(() => import('./Coding').then((m) => ({ default: m.CodingPage })));
 const LETTERS = 'ABCDEFGHIJ';
@@ -72,6 +73,7 @@ export function ExamBar({ onFinish }: { onFinish: () => void }) {
             <span className="text-sm font-medium">{section ? `${plan[section.current]?.title ?? 'Section'} left` : 'Time left'}</span>
             <span className="narrow nums text-[30px] leading-tight font-bold">{clock(left)}</span>
           </div>
+          <ReportProblem />
           <Button variant="dark" onClick={onFinish}>{lastSection ? 'Finish exam' : 'Next section'}</Button>
         </div>
       </header>
@@ -81,8 +83,89 @@ export function ExamBar({ onFinish }: { onFinish: () => void }) {
         <div className="absolute inset-0" style={{ background: 'repeating-linear-gradient(90deg, transparent 0, transparent calc(5.5556% - 1px), #A9C6BB calc(5.5556% - 1px), #A9C6BB 5.5556%)' }} />
       </div>
       <Banner left={left} />
+      <AnnouncementBar />
     </>
   );
+}
+
+/** The newest notice from the organisers, until the student dismisses it. */
+function AnnouncementBar() {
+  const { announcements, data } = useExam();
+  const key = `vc-ann-seen-${data.attempt.id}`;
+  const [seen, setSeen] = useState(() => Number(sessionStorage.getItem(key) ?? 0));
+  const latest = announcements[announcements.length - 1];
+  if (!latest || latest.id <= seen) return null;
+  const dismiss = () => { setSeen(latest.id); sessionStorage.setItem(key, String(latest.id)); };
+  return (
+    <div role="alert" className="flex items-center justify-between gap-3 bg-ink px-7 py-3 text-white">
+      <span><strong className="text-amber">Announcement:</strong> {latest.body}</span>
+      <button className="font-semibold underline" onClick={dismiss}>Got it</button>
+    </div>
+  );
+}
+
+type MyIssue = { id: number; body: string; reply: string | null; resolved: boolean; createdAt: string };
+
+/** "Report a problem": tells the organisers about a broken question without leaving the exam. */
+function ReportProblem() {
+  const { data, paper } = useExam();
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [sentNote, setSentNote] = useState(false);
+  const mine = useQuery({
+    queryKey: ['my-issues', data.attempt.id],
+    queryFn: () => get<{ issues: MyIssue[] }>(`/attempts/${data.attempt.id}/issues`),
+    enabled: open, refetchInterval: open ? 15000 : false,
+  });
+  const qid = getCurrentQuestion();
+  const qn = paper.find((x) => x.id === qid)?.n;
+  const send = useMutation({
+    mutationFn: () => post(`/attempts/${data.attempt.id}/issues`, { questionId: qid, body: text }),
+    onSuccess: () => { setText(''); setSentNote(true); mine.refetch(); },
+  });
+  return (
+    <>
+      <Button variant="ghost" size="sm" onClick={() => { setOpen(true); setSentNote(false); }}>Report a problem</Button>
+      {open && (
+        <Modal title="Report a problem" onClose={() => setOpen(false)}>
+          <p className="mb-3 text-sub">Something wrong with a question, or the screen? The organisers see this straight away. Your timer keeps running.</p>
+          <form onSubmit={(e) => { e.preventDefault(); send.mutate(); }} className="flex flex-col gap-3">
+            {qn && <div className="text-[15px] text-muted">About question {qn}</div>}
+            <textarea rows={4} value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} aria-label="Describe the problem"
+              placeholder="For example: none of the options is right." className="w-full rounded-md border-[1.5px] border-line-strong p-3 focus:border-brand" />
+            <ErrorBox error={send.error} />
+            {sentNote && <p className="font-semibold text-brand-ink">Sent. A reply will show below.</p>}
+            <div className="flex gap-3">
+              <Button type="submit" busy={send.isPending} disabled={text.trim().length < 5}>Send</Button>
+              <Button type="button" variant="ghost" onClick={() => setOpen(false)}>Close</Button>
+            </div>
+          </form>
+          {!!mine.data?.issues.length && (
+            <ul className="mt-5 flex flex-col gap-2 border-t border-line pt-4">
+              {mine.data.issues.map((i) => (
+                <li key={i.id} className="rounded-md bg-paper px-3 py-2">
+                  <div>{i.body}</div>
+                  <div className="text-[15px] text-sub">{i.reply ? <>Reply: <strong>{i.reply}</strong></> : i.resolved ? 'Resolved.' : 'Waiting for a reply.'}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Modal>
+      )}
+    </>
+  );
+}
+
+type Check = { correct: boolean; correctOptionIds?: string[]; answer?: string };
+
+/** Practice mode only: checks the current answer and shows the right one. */
+function PracticeCheck({ q, a, onResult }: { q: PaperQuestion; a?: Answer; onResult: (c: Check | null) => void }) {
+  const { data } = useExam();
+  const check = useMutation({
+    mutationFn: () => post<Check>(`/attempts/${data.attempt.id}/questions/${q.id}/check`, { selected: a?.selected ?? [], text: a?.text ?? '' }),
+    onSuccess: onResult,
+  });
+  return <Button variant="amber" size="lg" busy={check.isPending} disabled={!isAnswered(q, a)} onClick={() => check.mutate()}>Check answer</Button>;
 }
 
 function Banner({ left }: { left: number }) {
@@ -110,7 +193,7 @@ function Banner({ left }: { left: number }) {
 }
 
 function ExamScreen() {
-  const { paper: fullPaper, answers, setAnswer, section } = useExam();
+  const { paper: fullPaper, answers, setAnswer, section, data } = useExam();
   const nav = useNavigate();
   // With sections, only the open section's questions are shown.
   const paper = useMemo(() => (section ? fullPaper.filter((x) => x.section === section.current) : fullPaper), [fullPaper, section]);
@@ -121,15 +204,19 @@ function ExamScreen() {
   useEffect(() => sessionStorage.setItem(qKey, String(i)), [i, qKey]);
   const q = paper[Math.min(i, paper.length - 1)];
   useEffect(() => setCurrentQuestion(q?.id ?? null), [q?.id]);
+  const [checks, setChecks] = useState<Record<string, Check | null>>({});
   if (!q) return <div className="p-10">This exam has no questions.</div>;
   const a = answers[q.id];
   const picked = a?.selected ?? [];
   const multi = q.type === 'MULTIPLE';
   const marked = !!a?.forReview;
+  const practice = data.assessment.practice;
+  const checked = checks[q.id];
 
   const pick = (optionId: string) => {
     const on = picked.includes(optionId);
     setAnswer(q.id, { selected: multi ? (on ? picked.filter((x) => x !== optionId) : [...picked, optionId]) : [optionId] });
+    if (checked) setChecks({ ...checks, [q.id]: null });
   };
   const marksText = q.type === 'CODING' ? `${q.marks} marks, partial marks per test`
     : `${q.marks} marks, ${q.negativeMarks ? `${q.negativeMarks} lost if wrong` : 'no negative marking'}${multi && q.partialMarks ? ', partial marks' : ''}`;
@@ -155,32 +242,42 @@ function ExamScreen() {
             <Markdown className="mb-6 text-[21px] leading-normal">{q.bodyMd}</Markdown>
             {q.type === 'CODING' ? (
               <div>
-                <p className="mb-5 max-w-[56ch] text-lg text-sub">Write a program in C, C++, Java or Python. Your code saves as you type, and you can come back to it at any time.</p>
+                <p className="mb-5 max-w-[56ch] text-lg text-sub">Write a program in C, C++, Java, Python or JavaScript. Your code saves as you type, and you can come back to it at any time.</p>
                 <Button size="lg" onClick={() => nav(`code/${q.id}`)}>{isAnswered(q, a) ? 'Continue in the code editor' : 'Open the code editor'}</Button>
               </div>
             ) : q.type === 'NUMERIC' || q.type === 'TEXT' ? (
-              <TypedAnswer key={q.id} q={q} value={a?.text ?? ''} onChange={(text) => setAnswer(q.id, { text }, { debounceMs: 600 })} />
+              <TypedAnswer key={q.id} q={q} value={a?.text ?? ''} onChange={(text) => { setAnswer(q.id, { text }, { debounceMs: 600 }); if (checked) setChecks({ ...checks, [q.id]: null }); }} />
             ) : (
               <div className="flex flex-col gap-2.5">
                 <div className="text-[15px] text-muted">{multi ? 'Pick all that apply' : 'Pick one'}</div>
                 {q.options.map((o, j) => {
                   const on = picked.includes(o.id);
+                  const right = checked?.correctOptionIds?.includes(o.id);
                   return (
                     <button key={o.id} onClick={() => pick(o.id)} aria-pressed={on}
-                      className={`flex min-h-16 items-center gap-4.5 rounded-lg border-[1.5px] px-5 py-3 text-left text-lg leading-snug transition-colors ${on ? 'border-brand bg-mint' : 'border-[#C0D6CD] bg-white hover:border-brand'}`}>
+                      className={`flex min-h-16 items-center gap-4.5 rounded-lg border-[1.5px] px-5 py-3 text-left text-lg leading-snug transition-colors ${checked && right ? 'border-brand bg-mint ring-2 ring-brand' : checked && on ? 'border-danger bg-danger-soft' : on ? 'border-brand bg-mint' : 'border-[#C0D6CD] bg-white hover:border-brand'}`}>
                       <span className={`h-[34px] w-[34px] flex-none border-2 text-center text-base leading-[30px] font-bold ${multi ? 'rounded-[9px]' : 'rounded-full'} ${on ? 'border-ink bg-ink text-white' : 'border-dot text-sub'}`}>{LETTERS[j]}</span>
-                      <Markdown className="min-w-0">{o.bodyMd}</Markdown>
+                      <Markdown className="min-w-0 flex-1">{o.bodyMd}</Markdown>
+                      {checked && right && <span className="text-[15px] font-semibold text-brand-ink">Right answer</span>}
                     </button>
                   );
                 })}
               </div>
             )}
           </div>
+          {practice && checked && (
+            <div className="mx-auto mb-4 w-full max-w-[820px] px-8 max-sm:px-4">
+              <div role="status" className={`rounded-md border-l-4 px-4 py-3 text-lg ${checked.correct ? 'border-brand bg-mint' : 'border-danger bg-danger-soft'}`}>
+                <strong>{checked.correct ? 'Right!' : 'Not quite.'}</strong>{!checked.correct && checked.answer ? <> The right answer is <strong>{checked.answer}</strong>.</> : !checked.correct ? ' The right option is highlighted.' : ''}
+              </div>
+            </div>
+          )}
           <div className="border-t border-line bg-white">
             <div className="mx-auto flex max-w-[820px] flex-wrap justify-between gap-3 px-8 py-3.5 max-sm:px-4">
               <div className="flex gap-3">
                 <Button variant="outline" size="lg" disabled={i === 0} onClick={() => setI(i - 1)}>Previous</Button>
-                {(q.type === 'SINGLE' || q.type === 'MULTIPLE') && <Button variant="ghost" size="lg" disabled={!picked.length} onClick={() => setAnswer(q.id, { selected: [] })}>Clear answer</Button>}
+                {(q.type === 'SINGLE' || q.type === 'MULTIPLE') && <Button variant="ghost" size="lg" disabled={!picked.length} onClick={() => { setAnswer(q.id, { selected: [] }); setChecks({ ...checks, [q.id]: null }); }}>Clear answer</Button>}
+                {practice && q.type !== 'CODING' && <PracticeCheck q={q} a={a} onResult={(c) => setChecks({ ...checks, [q.id]: c })} />}
               </div>
               <Button size="lg" className="min-w-[180px] max-sm:flex-1" disabled={i === paper.length - 1} onClick={() => setI(i + 1)}>Next question</Button>
             </div>
@@ -312,7 +409,7 @@ export function ReviewDialog({ onClose, go }: { onClose: () => void; go?: (i: nu
 
 /** Full-screen states: finished, time up, or opened on another device. */
 function Overlays() {
-  const { ended, replaced, takeOver, paper, answers, pendingCount, status } = useExam();
+  const { ended, replaced, takeOver, paper, answers, pendingCount, status, data } = useExam();
   const [busy, setBusy] = useState(false);
   const answered = useMemo(() => paper.filter((q) => isAnswered(q, answers[q.id])).length, [paper, answers]);
   if (ended) {
@@ -331,8 +428,9 @@ function Overlays() {
           <p className="mb-6 text-lg text-on-dark">
             {pendingCount > 0 && status === 'offline'
               ? `${pendingCount} answer(s) could not be sent before the end because you were offline. Tell an organiser now.`
-              : `${answered === 0 ? 'No answers were given.' : answered === 1 ? 'Your 1 answer is stored.' : `All ${answered} answers are stored.`} Results appear on your dashboard when Vision Club publishes them.`}
+              : `${answered === 0 ? 'No answers were given.' : answered === 1 ? 'Your 1 answer is stored.' : `All ${answered} answers are stored.`} ${data.assessment.practice ? 'This was a practice test, so your result is ready now.' : 'Results appear on your dashboard when Vision Club publishes them.'}`}
           </p>
+          {data.assessment.practice && <Link to={`/exams/${data.assessment.id}/result`} className="mr-3 inline-flex min-h-[50px] items-center rounded-md bg-amber px-6 font-bold text-ink no-underline">See your result</Link>}
           <Link to="/" className="inline-flex min-h-[50px] items-center rounded-md bg-white px-6 font-bold text-brand-dark no-underline">Go to dashboard</Link>
         </div>
       </div>

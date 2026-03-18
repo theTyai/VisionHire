@@ -16,6 +16,8 @@ export function ResultPage() {
   const { id } = useParams();
   const r = useQuery({ queryKey: ['result', id], queryFn: () => get<Result>(`/assessments/${id}/result`) });
   const b = useQuery({ queryKey: ['board', id], queryFn: () => get<Board>(`/assessments/${id}/leaderboard`) });
+  // Only succeeds when this exam gives certificates and this student earned one.
+  const cert = useQuery({ queryKey: ['certificate', id], queryFn: () => get<unknown>(`/assessments/${id}/certificate`), retry: false });
   return (
     <div className="min-h-screen">
       <Header links={participantLinks} />
@@ -30,6 +32,7 @@ export function ResultPage() {
                 <p className="text-lg text-on-dark">Your result</p>
                 <h1 className="text-4xl leading-tight font-bold" style={{ fontStretch: '114%' }}>{r.data.title}</h1>
                 {r.data.passed != null && <p className="mt-3 inline-block rounded-md bg-white/10 px-3 py-1">{r.data.passed ? 'Passed' : 'Below the passing mark'}</p>}
+                {cert.isSuccess && <div><Link to={`/exams/${id}/certificate`} className="mt-4 inline-flex min-h-12 items-center rounded-md bg-amber px-6 font-bold text-ink no-underline">Open your certificate</Link></div>}
               </div>
               <div><div className="text-on-dark">Score</div><div className="narrow nums text-7xl font-bold">{r.data.score}<span className="text-3xl text-on-dark"> / {r.data.totalMarks}</span></div></div>
               {r.data.rank && <div><div className="text-on-dark">Rank</div><div className="narrow nums text-7xl font-bold">{r.data.rank}<span className="text-3xl text-on-dark"> of {r.data.outOf}</span></div></div>}

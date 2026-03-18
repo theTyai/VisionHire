@@ -7,7 +7,7 @@ import { get, post, serverNow } from '../../lib/api';
 import { useNow } from '../../lib/useNow';
 import { clock, dateOf, timeOf, untilText } from '../../lib/time';
 import type { AttemptSummary, Phase } from '../../lib/types';
-import { Button, Checkbox, ErrorBox, Loading, Markdown, PhaseBadge } from '../../components/ui';
+import { Button, Checkbox, ErrorBox, Input, Loading, Markdown, PhaseBadge } from '../../components/ui';
 import { Header, participantLinks } from '../../components/Header';
 import { SystemCheck } from '../../components/SystemCheck';
 import { rulesForStudents, type ProctoringSettings } from '../../lib/proctoring';
@@ -21,6 +21,7 @@ type Detail = {
     phase: Phase; resultsPublished: boolean; proctoring: ProctoringSettings; questionCount: number; single: number; multiple: number;
     coding: number; typed: number; randomPick: boolean; totalMarks: number; negativeMarking: boolean;
     sections: { title: string; durationMinutes: number }[];
+    needsPassword: boolean; practice: boolean; certificate: boolean; networkOk: boolean; restrictedNetwork: boolean;
   };
   attempt: AttemptSummary;
 };
@@ -34,8 +35,9 @@ export function ExamLobbyPage() {
   const [camOn, setCamOn] = useState(() => !!cameraStream());
   const [shareOn, setShareOn] = useState(() => !!sharedScreen());
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [password, setPassword] = useState('');
   const start = useMutation({
-    mutationFn: () => post<{ attemptId: string }>(`/assessments/${id}/start`),
+    mutationFn: () => post<{ attemptId: string }>(`/assessments/${id}/start`, password ? { password } : {}),
     onSuccess: (r) => nav(`/attempts/${r.attemptId}`),
   });
   const resume = async (attemptId: string) => {
@@ -94,7 +96,9 @@ export function ExamLobbyPage() {
                 {a.sections.length > 0 && <li>The exam has {a.sections.length} timed sections: {a.sections.map((s) => `${s.title} (${s.durationMinutes} min)`).join(', then ')}. You do them in order. When a section's time ends, or you move on, it closes and you cannot go back.</li>}
                 {a.typed > 0 && <li>Some questions ask you to type a number or a short answer instead of picking an option.</li>}
                 {a.negativeMarking && <li>Some questions take marks away for a wrong answer. The marks are shown on each question.</li>}
-                {a.coding > 0 && <li>Coding questions accept C, C++, Java and Python. Your best submission counts, and code you didn't submit is submitted when time ends.</li>}
+                {a.practice && <li><strong>Practice mode:</strong> press <strong>Check answer</strong> on any question to see if you're right. Your result appears as soon as you finish.</li>}
+                {a.certificate && <li>Students who qualify get a certificate they can print once results are published.</li>}
+                {a.coding > 0 && <li>Coding questions accept C, C++, Java, Python and JavaScript. Use <strong>Run with my input</strong> to try your own test. Your best submission counts, and code you didn't submit is submitted when time ends.</li>}
               </ul>
               {rules.length > 0 && (
                 <>
@@ -111,8 +115,8 @@ export function ExamLobbyPage() {
               {attempt?.submittedAt ? (
                 <>
                   <div className="wide text-2xl font-bold">You've finished</div>
-                  <p className="mt-2 text-on-dark">Your answers are stored. {a.resultsPublished ? 'Results are out.' : 'Results appear when Vision Club publishes them.'}</p>
-                  {a.resultsPublished && <Link to={`/exams/${a.id}/result`} className="mt-5 inline-flex min-h-12 items-center rounded-md bg-amber px-6 font-bold text-ink no-underline">See your result</Link>}
+                  <p className="mt-2 text-on-dark">Your answers are stored. {a.resultsPublished || a.practice ? 'Results are out.' : 'Results appear when Vision Club publishes them.'}</p>
+                  {(a.resultsPublished || a.practice) && <Link to={`/exams/${a.id}/result`} className="mt-5 inline-flex min-h-12 items-center rounded-md bg-amber px-6 font-bold text-ink no-underline">See your result</Link>}
                 </>
               ) : attempt ? (
                 <>
@@ -138,15 +142,22 @@ export function ExamLobbyPage() {
                   {closesIn > 0 && (needCam || needShare) && (
                     <div className="mt-4 flex flex-col gap-3 rounded-lg bg-white/10 p-3">
                       {needCam && (camOn ? <div><div className="mb-2 text-on-dark">Camera on. Keep your face in view.</div><SelfView big /></div>
-                        : <Button variant="outline" className="border-white text-white" onClick={async () => { setMediaError(null); try { await startCamera(); setCamOn(true); } catch { setMediaError('The camera could not start. Allow it in your browser and make sure no other app is using it.'); } }}>Turn on your camera</Button>)}
+                        : <Button variant="outline" className="!border-white !bg-transparent text-white hover:!bg-white/10" onClick={async () => { setMediaError(null); try { await startCamera(); setCamOn(true); } catch { setMediaError('The camera could not start. Allow it in your browser and make sure no other app is using it.'); } }}>Turn on your camera</Button>)}
                       {needShare && (shareOn ? <div className="text-on-dark">Screen shared.</div>
-                        : <Button variant="outline" className="border-white text-white" onClick={async () => { setMediaError(null); try { await startScreenShare(); setShareOn(true); } catch (e) { setMediaError((e as Error).message || 'Screen sharing was refused.'); } }}>Share your entire screen</Button>)}
+                        : <Button variant="outline" className="!border-white !bg-transparent text-white hover:!bg-white/10" onClick={async () => { setMediaError(null); try { await startScreenShare(); setShareOn(true); } catch (e) { setMediaError((e as Error).message || 'Screen sharing was refused.'); } }}>Share your entire screen</Button>)}
                       {mediaError && <p className="rounded-md bg-amber-soft px-3 py-2 text-ink">{mediaError}</p>}
+                    </div>
+                  )}
+                  {closesIn > 0 && a.restrictedNetwork && !a.networkOk && <p className="mt-4 rounded-md bg-amber-soft px-3 py-2 text-ink">This exam can only be taken from the approved network (for example the college lab). You are on a different one, so Start will not work here.</p>}
+                  {closesIn > 0 && a.needsPassword && (
+                    <div className="mt-4 rounded-lg bg-white/10 p-3">
+                      <label htmlFor="exam-password" className="mb-1.5 block font-semibold">Exam password</label>
+                      <Input id="exam-password" value={password} autoComplete="off" onChange={(e) => setPassword(e.target.value)} placeholder="The invigilator will tell you" className="text-ink" />
                     </div>
                   )}
                   {closesIn > 0 && screenBlocked && <p className="mt-4 rounded-md bg-amber-soft px-3 py-2 text-ink">A second screen is connected. This exam allows one screen only: disconnect it, then reload this page.</p>}
                   {closesIn > 0 && (
-                    <Button variant="amber" size="lg" className="mt-4 w-full" disabled={!open || !agreed || screenBlocked || !mediaReady} busy={start.isPending} onClick={begin}>
+                    <Button variant="amber" size="lg" className="mt-4 w-full" disabled={!open || !agreed || screenBlocked || !mediaReady || (a.needsPassword && !password.trim())} busy={start.isPending} onClick={begin}>
                       {open ? 'Start the exam' : 'Start unlocks when the exam opens'}
                     </Button>
                   )}

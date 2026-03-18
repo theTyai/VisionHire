@@ -68,3 +68,9 @@ a:hover { color: var(--color-brand-dark); }
   body.vc-noselect { user-select: none; -webkit-user-select: none; }
   body.vc-noselect input, body.vc-noselect textarea, body.vc-noselect .monaco-editor { user-select: text; -webkit-user-select: text; }
 }
+
+/* Certificates print on one landscape page. */
+@media print {
+  @page { size: A4 landscape; margin: 8mm; }
+  .vc-certificate { aspect-ratio: auto; height: calc(100vh - 2px); }
+}

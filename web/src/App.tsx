@@ -14,6 +14,8 @@ import { AdminExams } from './pages/admin/Exams';
 import { AdminExam } from './pages/admin/Exam';
 import { AdminPeople } from './pages/admin/People';
 import { AdminLog } from './pages/admin/Log';
+import { AdminBank } from './pages/admin/Bank';
+import { CertificatePage } from './pages/Certificate';
 
 
 function Protected({ admin, children }: { admin?: boolean; children: ReactNode }) {
@@ -42,10 +44,12 @@ export function App() {
         <Route path="/account" element={<Protected><AccountPage /></Protected>} />
         <Route path="/exams/:id" element={<Protected><ExamLobbyPage /></Protected>} />
         <Route path="/exams/:id/result" element={<Protected><ResultPage /></Protected>} />
+        <Route path="/exams/:id/certificate" element={<Protected><CertificatePage /></Protected>} />
         <Route path="/attempts/:id/*" element={<Protected><ExamPage /></Protected>} />
         <Route path="/admin" element={<Protected admin><AdminOverview /></Protected>} />
         <Route path="/admin/exams" element={<Protected admin><AdminExams /></Protected>} />
         <Route path="/admin/exams/:id/*" element={<Protected admin><AdminExam /></Protected>} />
+        <Route path="/admin/bank" element={<Protected admin><AdminBank /></Protected>} />
         <Route path="/admin/people" element={<Protected admin><AdminPeople /></Protected>} />
         <Route path="/admin/log" element={<Protected admin><AdminLog /></Protected>} />
         <Route path="*" element={<Navigate to="/" replace />} />
