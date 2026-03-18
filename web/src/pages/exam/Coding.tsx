@@ -12,7 +12,14 @@ import { STARTERS, isStarter } from './starters';
 import { ExamBar, ReviewDialog } from './Exam';
 import { pastedJustNow, reportEvent, setCurrentQuestion } from './proctor';
 
-const MONACO_LANG: Record<Language, string> = { C: 'c', CPP: 'cpp', JAVA: 'java', PYTHON: 'python' };
+const MONACO_LANG: Record<Language, string> = { C: 'c', CPP: 'cpp', JAVA: 'java', PYTHON: 'python', JAVASCRIPT: 'javascript' };
+
+/** Editor look, remembered on this computer. */
+type Prefs = { theme: 'light' | 'dark'; fontSize: number };
+const PREFS_KEY = 'vc-editor-prefs';
+function loadPrefs(): Prefs {
+  try { return { theme: 'light', fontSize: 15, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }; } catch { return { theme: 'light', fontSize: 15 }; }
+}
 
 export function CodingPage() {
   const { questionId } = useParams();
@@ -25,6 +32,10 @@ export function CodingPage() {
   const [reviewing, setReviewing] = useState(false);
   const [sending, setSending] = useState<null | 'run' | 'submit'>(null);
   const [error, setError] = useState<unknown>(null);
+  const [prefs, setPrefsState] = useState<Prefs>(loadPrefs);
+  const setPrefs = (p: Prefs) => { setPrefsState(p); try { localStorage.setItem(PREFS_KEY, JSON.stringify(p)); } catch { /* ignore */ } };
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customInput, setCustomInput] = useState('');
   const code = saved?.code ?? STARTERS[language];
 
   const subs = useQuery({
@@ -56,13 +67,15 @@ export function CodingPage() {
     setAnswer(q!.id, { language: l, code: isStarter(code) ? STARTERS[l] : code });
   }
 
-  async function send(kind: 'run' | 'submit') {
+  async function send(kind: 'run' | 'submit', custom = false) {
     setSending(kind);
     setError(null);
     try {
       setAnswer(q!.id, { code, language });
       await flush();
-      await post(`/attempts/${data.attempt.id}/questions/${q!.id}/${kind}`, { device: data.attempt.deviceNo, requestId: crypto.randomUUID(), language, code });
+      await post(`/attempts/${data.attempt.id}/questions/${q!.id}/${kind}`, {
+        device: data.attempt.deviceNo, requestId: crypto.randomUUID(), language, code, ...(custom ? { customInput } : {}),
+      });
       await qc.invalidateQueries({ queryKey: ['subs', data.attempt.id, questionId] });
     } catch (e) {
       setError(e);
@@ -86,15 +99,20 @@ export function CodingPage() {
               <div><div className="mb-1 text-sm font-semibold text-muted">Expected output</div><pre className="overflow-x-auto rounded-md border border-line bg-paper p-3 font-mono text-sm">{s.expected}</pre></div>
             </div>
           ))}
-          <p className="mt-6 text-[15px] text-muted">Your best submission counts. Code you didn't submit is submitted for you when time ends. Java and Python get more time than C and C++.</p>
+          <p className="mt-6 text-[15px] text-muted">Your best submission counts. Code you didn't submit is submitted for you when time ends. Java, Python and JavaScript get more time than C and C++.</p>
         </section>
         <section className="flex min-h-[520px] min-w-0 flex-1 flex-col bg-paper">
           <div className="flex flex-wrap items-center gap-3 border-b border-line bg-white px-4 py-2.5">
-            <label htmlFor="lang" className="text-[15px] font-semibold">Language</label>
+            <label htmlFor="lang" className="sr-only">Language</label>
             <Select id="lang" value={language} onChange={(e) => changeLanguage(e.target.value as Language)} className="!min-h-10 !w-auto">
               {(Object.keys(LANGUAGE_NAMES) as Language[]).map((l) => <option key={l} value={l}>{LANGUAGE_NAMES[l]}</option>)}
             </Select>
+            <Select aria-label="Editor font size" value={prefs.fontSize} onChange={(e) => setPrefs({ ...prefs, fontSize: Number(e.target.value) })} className="!min-h-10 !w-auto">
+              {[13, 15, 17, 20].map((n) => <option key={n} value={n}>{n}px</option>)}
+            </Select>
+            <Button size="sm" variant="ghost" aria-label={prefs.theme === 'dark' ? 'Light editor' : 'Dark editor'} onClick={() => setPrefs({ ...prefs, theme: prefs.theme === 'dark' ? 'light' : 'dark' })}>{prefs.theme === 'dark' ? 'Light' : 'Dark'}</Button>
             <div className="flex-1" />
+            <Button variant="ghost" size="sm" aria-expanded={customOpen} onClick={() => setCustomOpen(!customOpen)}>My input</Button>
             <Button variant="outline" busy={sending === 'run'} disabled={busy || !!sending} onClick={() => send('run')}>Run samples</Button>
             <Button busy={sending === 'submit'} disabled={busy || !!sending} onClick={() => send('submit')}>Submit</Button>
           </div>
@@ -111,9 +129,20 @@ export function CodingPage() {
                   if (chars >= 200) reportEvent('LARGE_INSERT', { chars });
                 });
               }}
-              options={{ fontSize: 15, fontFamily: '"IBM Plex Mono", monospace', minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4, automaticLayout: true }}
+              theme={prefs.theme === 'dark' ? 'vs-dark' : 'vs'}
+              options={{ fontSize: prefs.fontSize, fontFamily: '"IBM Plex Mono", monospace', minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4, automaticLayout: true }}
             />
           </div>
+          {customOpen && (
+            <div className="flex flex-wrap items-end gap-3 border-t border-line bg-white px-4 py-3">
+              <label className="min-w-0 flex-1">
+                <span className="mb-1 block text-sm font-semibold text-muted">Your own input (nothing is checked, you just see the output)</span>
+                <textarea rows={3} value={customInput} onChange={(e) => setCustomInput(e.target.value)} spellCheck={false}
+                  className="w-full rounded-md border-[1.5px] border-line-strong p-2 font-mono text-sm focus:border-brand" />
+              </label>
+              <Button variant="outline" busy={sending === 'run' && customOpen} disabled={busy || !!sending} onClick={() => send('run', true)}>Run with my input</Button>
+            </div>
+          )}
           <Results latest={latest} best={bestFinal} queue={subs.data?.queueLength ?? 0} error={error} />
         </section>
       </div>
@@ -130,13 +159,16 @@ function Results({ latest, best, queue, error }: { latest?: Submission; best: Su
         <div>
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <div className="text-lg font-bold">
-              {latest.sampleOnly ? 'Sample run: ' : 'Submission: '}
-              <span className={latest.status === 'ACCEPTED' ? 'text-brand-ink' : latest.status === 'QUEUED' || latest.status === 'RUNNING' ? 'text-muted' : 'text-danger'}>{VERDICT_TEXT[latest.status] ?? latest.status}</span>
+              {latest.custom ? 'Run with your input: ' : latest.sampleOnly ? 'Sample run: ' : 'Submission: '}
+              <span className={latest.status === 'ACCEPTED' ? 'text-brand-ink' : latest.status === 'QUEUED' || latest.status === 'RUNNING' ? 'text-muted' : 'text-danger'}>{latest.custom && latest.status === 'ACCEPTED' ? 'Finished' : VERDICT_TEXT[latest.status] ?? latest.status}</span>
               {latest.status === 'QUEUED' && queue > 1 && <span className="ml-2 text-[15px] font-normal text-muted">{queue} in the queue</span>}
             </div>
             {best && <div className="text-[15px] text-sub">Best so far: <strong className="nums">{best.marks}</strong> marks ({best.passed}/{best.total} tests)</div>}
           </div>
-          {latest.tests.length > 0 && (
+          {latest.custom && latest.tests[0] && (
+            <div className="mt-3"><div className="mb-1 text-sm font-semibold text-muted">Output{latest.tests[0].timeMs != null ? ` (${latest.tests[0].timeMs} ms)` : ''}</div><pre className="max-h-48 overflow-auto rounded-md border border-line bg-paper p-3 font-mono text-[13px]">{latest.tests[0].output || '(nothing printed)'}</pre></div>
+          )}
+          {latest.tests.length > 0 && !latest.custom && (
             <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Tests">
               {latest.tests.map((t, i) => (
                 <span key={i} title={`Test ${i + 1}: ${VERDICT_TEXT[t.verdict] ?? t.verdict}${t.timeMs != null ? `, ${t.timeMs} ms` : ''}`}
@@ -147,7 +179,7 @@ function Results({ latest, best, queue, error }: { latest?: Submission; best: Su
             </div>
           )}
           {latest.compileOutput && <pre className="mt-3 max-h-48 overflow-auto rounded-md bg-[#1E1E1E] p-3 font-mono text-[13px] text-[#F3F3F3]">{latest.compileOutput}</pre>}
-          {latest.tests.filter((t) => t.sample && t.output != null && t.verdict !== 'ACCEPTED').slice(0, 2).map((t, i) => (
+          {!latest.custom && latest.tests.filter((t) => t.sample && t.output != null && t.verdict !== 'ACCEPTED').slice(0, 2).map((t, i) => (
             <div key={i} className="mt-3"><div className="mb-1 text-sm font-semibold text-muted">Your output on sample {i + 1}</div><pre className="max-h-40 overflow-auto rounded-md border border-line bg-paper p-3 font-mono text-[13px]">{t.output || '(nothing printed)'}</pre></div>
           ))}
         </div>

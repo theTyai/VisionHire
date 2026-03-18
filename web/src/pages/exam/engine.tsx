@@ -8,7 +8,8 @@
 // - "All answers saved" is shown only when the pending list is empty.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, get, post, put, serverNow } from '../../lib/api';
-import type { Language, OpenAttempt, PaperQuestion } from '../../lib/types';
+import type { Announcement, Language, OpenAttempt, PaperQuestion } from '../../lib/types';
+import { getCurrentQuestion } from './current';
 import { isStarter } from './starters';
 
 export type Answer = { selected: string[]; code: string | null; text: string | null; language: Language | null; forReview: boolean; version: number };
@@ -39,6 +40,8 @@ type Engine = {
   section: { current: number; endsAt: number } | null;
   /** Closes the open section and moves to the next one (or submits after the last). */
   nextSection: () => Promise<void>;
+  /** Notices from the organisers, oldest first. */
+  announcements: Announcement[];
 };
 
 const Ctx = createContext<Engine | null>(null);
@@ -72,6 +75,7 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
   const stopped = useRef(!!initial.attempt.submittedAt);
   const checkRef = useRef<(() => Promise<void>) | null>(null);
   const [adminMessage, setAdminMessage] = useState<AdminMessage>(null);
+  const [announcements, setAnnouncements] = useState<Announcement[]>(initial.announcements ?? []);
   const hasSections = initial.attempt.sections.length > 0;
   const [section, setSection] = useState(() => hasSections ? { current: initial.attempt.currentSection, endsAt: Date.parse(initial.attempt.sectionEndsAt ?? initial.attempt.endsAt) } : null);
   const sectionRef = useRef(section);
@@ -166,7 +170,8 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
     if (ended) return;
     const check = async () => {
       try {
-        const s = await get<{ endsAt: string; submittedAt: string | null; deviceNo: number; submitReason: string | null; adminMessage: string | null; adminMessageAt: string | null; currentSection: number; sectionEndsAt: string | null }>(`/attempts/${attemptId}/state`);
+        const s = await get<{ endsAt: string; submittedAt: string | null; deviceNo: number; submitReason: string | null; adminMessage: string | null; adminMessageAt: string | null; currentSection: number; sectionEndsAt: string | null; announcements: Announcement[] }>(`/attempts/${attemptId}/state`);
+        if (s.announcements) setAnnouncements((old) => (old.length === s.announcements.length && old.every((a, i) => a.id === s.announcements[i].id) ? old : s.announcements));
         if (s.sectionEndsAt) setSection({ current: s.currentSection, endsAt: Date.parse(s.sectionEndsAt) });
         if (s.adminMessage && s.adminMessageAt) setAdminMessage((m) => (m?.at === s.adminMessageAt ? m : { text: s.adminMessage!, at: s.adminMessageAt! }));
         const newEnd = Date.parse(s.endsAt);
@@ -229,6 +234,25 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
     return () => clearInterval(t);
   }, [endsAt, ended, flush, section, data.attempt.sections.length]);
 
+  // Time on each question, for the organisers' analytics. Counted only while this tab is visible,
+  // and sent every 30 seconds as "seconds since last time". Losing a few seconds is fine.
+  const times = useRef<Record<string, number>>({});
+  const sendTimes = useCallback(async () => {
+    const batch = times.current;
+    if (!Object.keys(batch).length) return;
+    times.current = {};
+    try { await post(`/attempts/${attemptId}/times`, { times: batch }); } catch { /* analytics only */ }
+  }, [attemptId]);
+  useEffect(() => {
+    if (ended) return;
+    const tick = setInterval(() => {
+      const q = getCurrentQuestion();
+      if (q && document.visibilityState === 'visible') times.current[q] = Math.min(600, (times.current[q] ?? 0) + 1);
+    }, 1000);
+    const send = setInterval(sendTimes, 30_000);
+    return () => { clearInterval(tick); clearInterval(send); };
+  }, [ended, sendTimes]);
+
   // Warn before closing the tab while answers are still unsent.
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => { if (Object.keys(pending.current).length) { e.preventDefault(); } };
@@ -238,6 +262,7 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
 
   const finish = useCallback(async () => {
     await flush();
+    await sendTimes();
     try {
       await post(`/attempts/${attemptId}/submit`, { device: device.current });
       stopped.current = true;
@@ -246,7 +271,7 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
     } catch (e) {
       if (handleError(e) === 'retry') throw e;
     }
-  }, [attemptId, flush, handleError]);
+  }, [attemptId, flush, handleError, sendTimes]);
 
   const takeOver = useCallback(async () => {
     const fresh = await onReopen();
@@ -268,8 +293,8 @@ export function ExamProvider({ data: initial, children, onReopen }: { data: Open
 
   const value = useMemo<Engine>(() => ({
     data, paper: data.paper, answers, status, pendingCount, endsAt, replaced, ended, extendedBy,
-    setAnswer, flush, finish, takeOver, device: getDevice, endNow, adminMessage, section, nextSection,
-  }), [data, answers, status, pendingCount, endsAt, replaced, ended, extendedBy, setAnswer, flush, finish, takeOver, getDevice, endNow, adminMessage, section, nextSection]);
+    setAnswer, flush, finish, takeOver, device: getDevice, endNow, adminMessage, section, nextSection, announcements,
+  }), [data, answers, status, pendingCount, endsAt, replaced, ended, extendedBy, setAnswer, flush, finish, takeOver, getDevice, endNow, adminMessage, section, nextSection, announcements]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

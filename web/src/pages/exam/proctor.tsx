@@ -13,8 +13,8 @@ import { cameraStream, countFaces, grabFrame, sharedScreen, startCamera, startSc
 type Ev = { type: string; at: string; questionId: string | null; detail?: Record<string, string | number | boolean> };
 
 // Small shared state the exam and coding screens update, so events say which question they happened on.
-let currentQuestion: string | null = null;
-export const setCurrentQuestion = (id: string | null) => { currentQuestion = id; };
+import { getCurrentQuestion } from './current';
+export { setCurrentQuestion } from './current';
 let reporter: ((type: string, detail?: Ev['detail']) => void) | null = null;
 /** Lets other parts of the exam (the code editor) report an event. Does nothing if proctoring is off. */
 export const reportEvent = (type: string, detail?: Ev['detail']) => reporter?.(type, detail);
@@ -63,7 +63,7 @@ export function Proctor() {
     // The same small event many times a second is one event.
     if (type !== 'LEFT_WINDOW' && type !== 'RETURNED' && now - (lastOfType.current[type] ?? 0) < 2000) return;
     lastOfType.current[type] = now;
-    queue.current.push({ type, at: new Date(now).toISOString(), questionId: currentQuestion, detail });
+    queue.current.push({ type, at: new Date(now).toISOString(), questionId: getCurrentQuestion(), detail });
     window.setTimeout(flush, 250);
   }, [active, flush]);
 
