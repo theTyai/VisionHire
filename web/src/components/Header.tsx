@@ -29,6 +29,7 @@ export const participantLinks = [{ to: '/', label: 'Dashboard', end: true }, { t
 export const adminLinks = [
   { to: '/admin', label: 'Overview', end: true },
   { to: '/admin/exams', label: 'Exams' },
+  { to: '/admin/bank', label: 'Question bank' },
   { to: '/admin/people', label: 'People' },
   { to: '/admin/log', label: 'Activity log' },
 ];

@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiError, del, post, put } from '../../lib/api';
 import type { QuestionType } from '../../lib/types';
 import { Button, Checkbox, Empty, ErrorBox, Field, Input, Markdown, Modal, Notice, Select, Textarea } from '../../components/ui';
 import { examKey, type AdminExamDetail, type AdminQuestion, type AdminSection } from './Exam';
 import { SectionsPanel } from './Sections';
+import { BankPicker } from './Bank';
 
 const TYPE_NAME: Record<QuestionType, string> = { SINGLE: 'Single choice', MULTIPLE: 'Multiple select', NUMERIC: 'Number answer', TEXT: 'Short text', CODING: 'Coding' };
 const isChoice = (t: QuestionType) => t === 'SINGLE' || t === 'MULTIPLE';
@@ -15,6 +16,12 @@ export function ExamQuestions({ exam }: { exam: AdminExamDetail }) {
   const id = exam.assessment.id;
   const [editing, setEditing] = useState<AdminQuestion | 'new' | null>(null);
   const [importing, setImporting] = useState(false);
+  const [fromBank, setFromBank] = useState(false);
+  const [bankNote, setBankNote] = useState<string | null>(null);
+  const toBank = useMutation({
+    mutationFn: () => post<{ count: number }>('/admin/bank/from-exam', { questionIds: exam.questions.map((q) => q.id), tags: [] }),
+    onSuccess: (r) => setBankNote(`Saved ${r.count} question(s) to the question bank.`),
+  });
   const refresh = () => qc.invalidateQueries({ queryKey: examKey(id) });
   const locked = exam.attempts > 0;
   const reorder = useMutation({ mutationFn: (ids: string[]) => post(`/admin/assessments/${id}/questions/reorder`, { ids }), onSuccess: refresh });
@@ -32,14 +39,17 @@ export function ExamQuestions({ exam }: { exam: AdminExamDetail }) {
     <div>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sub">{exam.questions.length} questions, {total} marks in total.</p>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
+          {exam.questions.length > 0 && <Button variant="ghost" busy={toBank.isPending} onClick={() => toBank.mutate()}>Save all to bank</Button>}
+          <Button variant="outline" disabled={locked} onClick={() => setFromBank(true)}>Add from bank</Button>
           <Button variant="outline" disabled={locked} onClick={() => setImporting(true)}>Upload CSV</Button>
           <Button disabled={locked} onClick={() => setEditing('new')}>Add a question</Button>
         </div>
       </div>
       <SectionsPanel exam={exam} onChange={refresh} />
       {locked && <div className="mb-5"><Notice tone="warn">Students have started, so questions can't be added, removed or reordered. You can still fix text, marks and right answers; then use <strong>Rescore</strong> on the Results tab.</Notice></div>}
-      <ErrorBox error={reorder.error ?? remove.error ?? assign.error} />
+      {bankNote && <div className="mb-4"><Notice tone="ok">{bankNote}</Notice></div>}
+      <ErrorBox error={reorder.error ?? remove.error ?? assign.error ?? toBank.error} />
       {exam.questions.length === 0 ? <Empty title="No questions yet">Add them one by one, or upload a CSV file with many at once.</Empty> : (
         <ol className="flex flex-col gap-2.5">
           {exam.questions.map((q, i) => (
@@ -80,6 +90,7 @@ export function ExamQuestions({ exam }: { exam: AdminExamDetail }) {
         </ol>
       )}
       {editing && <QuestionEditor examId={id} sections={exam.sections} question={editing === 'new' ? null : editing} locked={locked} onClose={() => setEditing(null)} onSaved={() => { refresh(); setEditing(null); }} />}
+      {fromBank && <BankPicker examId={id} sections={exam.sections} onClose={() => setFromBank(false)} onDone={() => { refresh(); setFromBank(false); }} />}
       {importing && <ImportDialog examId={id} onClose={() => setImporting(false)} onDone={() => { refresh(); setImporting(false); }} />}
     </div>
   );
@@ -93,10 +104,21 @@ const blank = (type: QuestionType): Omit<AdminQuestion, 'id' | 'position'> => ({
   tests: type === 'CODING' ? [{ input: '', expected: '', isSample: true, weight: 1 }, { input: '', expected: '', isSample: false, weight: 1 }] : [],
 });
 
-function QuestionEditor({ examId, sections, question, locked, onClose, onSaved }: { examId: string; sections: AdminSection[]; question: AdminQuestion | null; locked: boolean; onClose: () => void; onSaved: () => void }) {
-  const [q, setQ] = useState(() => question ?? { ...blank('SINGLE'), id: '', position: 0 });
+export type QuestionBody = Omit<AdminQuestion, 'id' | 'position' | 'options' | 'tests'> & {
+  options: { bodyMd: string; isCorrect: boolean }[]; tests: { input: string; expected: string; isSample: boolean; weight: number }[];
+};
+
+/**
+ * The add/edit question form. Used for exam questions, and for the question bank
+ * (which passes its own `onSubmit` and a tags field as `extra`).
+ */
+export function QuestionEditor({ examId, sections, question, locked, onClose, onSaved, onSubmit, extra, title }: {
+  examId?: string; sections: AdminSection[]; question: Omit<AdminQuestion, 'id' | 'position'> & { id?: string; position?: number } | null; locked: boolean;
+  onClose: () => void; onSaved: () => void; onSubmit?: (body: QuestionBody) => Promise<unknown>; extra?: ReactNode; title?: string;
+}) {
+  const [q, setQ] = useState<Omit<AdminQuestion, 'id' | 'position'>>(() => question ?? blank('SINGLE'));
   const [preview, setPreview] = useState(false);
-  const set = <K extends keyof AdminQuestion>(k: K, v: AdminQuestion[K]) => setQ({ ...q, [k]: v });
+  const set = <K extends keyof typeof q>(k: K, v: (typeof q)[K]) => setQ({ ...q, [k]: v });
   const save = useMutation({
     mutationFn: () => {
       const body = {
@@ -106,7 +128,8 @@ function QuestionEditor({ examId, sections, question, locked, onClose, onSaved }
         answerKey: q.answerKey, tolerance: q.tolerance, sectionId: q.sectionId ?? null,
         tests: q.type === 'CODING' ? q.tests.map((t) => ({ input: t.input, expected: t.expected, isSample: t.isSample, weight: t.weight })) : [],
       };
-      return question ? put(`/admin/assessments/${examId}/questions/${question.id}`, body) : post(`/admin/assessments/${examId}/questions`, body);
+      if (onSubmit) return onSubmit(body);
+      return question?.id ? put(`/admin/assessments/${examId}/questions/${question.id}`, body) : post(`/admin/assessments/${examId}/questions`, body);
     },
     onSuccess: onSaved,
   });
@@ -117,13 +140,13 @@ function QuestionEditor({ examId, sections, question, locked, onClose, onSaved }
   })));
 
   return (
-    <Modal title={question ? 'Edit question' : 'Add a question'} onClose={onClose} wide>
+    <Modal title={title ?? (question ? 'Edit question' : 'Add a question')} onClose={onClose} wide>
       <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
         <ErrorBox error={save.error} />
         {!question && (
           <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Question type">
             {(['SINGLE', 'MULTIPLE', 'NUMERIC', 'TEXT', 'CODING'] as QuestionType[]).map((t) => (
-              <button type="button" key={t} role="radio" aria-checked={q.type === t} onClick={() => setQ({ ...blank(t), id: '', position: 0, title: q.title, bodyMd: q.bodyMd, sectionId: q.sectionId })}
+              <button type="button" key={t} role="radio" aria-checked={q.type === t} onClick={() => setQ({ ...blank(t), title: q.title, bodyMd: q.bodyMd, sectionId: q.sectionId })}
                 className={`rounded-md border-[1.5px] px-4 py-2 font-semibold ${q.type === t ? 'border-brand bg-mint' : 'border-line-strong bg-white'}`}>{TYPE_NAME[t]}</button>
             ))}
           </div>
@@ -203,6 +226,7 @@ function QuestionEditor({ examId, sections, question, locked, onClose, onSaved }
             {question && locked && <p className="mt-3 text-[15px] text-muted">After changing tests, use <strong>Re-run the judge</strong> on the Results tab.</p>}
           </div>
         )}
+        {extra}
         <div className="flex gap-3 border-t border-line pt-5">
           <Button type="submit" busy={save.isPending}>Save question</Button>
           <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
