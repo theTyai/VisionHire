@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, get, patch, post } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import type { Role } from '../../lib/types';
-import { Button, ErrorBox, Field, Input, Loading, Modal, Select, Textarea } from '../../components/ui';
+import { Button, Checkbox, ErrorBox, Field, Input, Loading, Modal, Select, Textarea } from '../../components/ui';
 import { Header, adminLinks } from '../../components/Header';
 import { CredentialsDialog, type Credential } from './credentials';
 
@@ -72,10 +72,15 @@ export function AdminPeople() {
   );
 }
 
+/** Email is optional: only offered when the server has SMTP_URL set. */
+const useMail = () => useQuery({ queryKey: ['mail'], queryFn: () => get<{ enabled: boolean }>('/admin/mail'), staleTime: 60_000 });
+
 function AddPerson({ onClose, onDone }: { onClose: () => void; onDone: (c: Credential) => void }) {
   const [f, setF] = useState({ name: '', email: '', scholarNo: '', role: 'PARTICIPANT' as Role });
+  const mail = useMail();
+  const [sendEmail, setSendEmail] = useState(true);
   const add = useMutation({
-    mutationFn: () => post<{ user: U; password: string }>('/admin/users', f),
+    mutationFn: () => post<{ user: U; password: string }>('/admin/users', { ...f, sendEmail: !!mail.data?.enabled && sendEmail }),
     onSuccess: (r) => onDone({ name: r.user.name, email: r.user.email, scholarNo: r.user.scholarNo, password: r.password }),
   });
   const fields = add.error instanceof ApiError ? (add.error.data.fields as Record<string, string> | undefined) ?? {} : {};
@@ -87,6 +92,7 @@ function AddPerson({ onClose, onDone }: { onClose: () => void; onDone: (c: Crede
         <Field label="Email" error={fields.email}>{(id) => <Input id={id} type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />}</Field>
         <Field label="Scholar number" hint="Optional." error={fields.scholarNo}>{(id) => <Input id={id} value={f.scholarNo} onChange={(e) => setF({ ...f, scholarNo: e.target.value })} />}</Field>
         <Field label="Role">{(id) => <Select id={id} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value as Role })}><option value="PARTICIPANT">Participant</option><option value="ADMIN">Admin</option></Select>}</Field>
+        {mail.data?.enabled && <Checkbox label="Email them their sign-in details" checked={sendEmail} onChange={setSendEmail} />}
         <div className="flex gap-3"><Button type="submit" busy={add.isPending}>Add</Button><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button></div>
       </form>
     </Modal>
@@ -95,7 +101,9 @@ function AddPerson({ onClose, onDone }: { onClose: () => void; onDone: (c: Crede
 
 function ImportPeople({ onClose, onDone }: { onClose: () => void; onDone: (c: Credential[]) => void }) {
   const [csv, setCsv] = useState('');
-  const imp = useMutation({ mutationFn: () => post<{ created: Credential[]; existing: string[] }>('/admin/users/import', { csv }), onSuccess: (r) => onDone(r.created) });
+  const mail = useMail();
+  const [sendEmail, setSendEmail] = useState(true);
+  const imp = useMutation({ mutationFn: () => post<{ created: Credential[]; existing: string[] }>('/admin/users/import', { csv, sendEmail: !!mail.data?.enabled && sendEmail }), onSuccess: (r) => onDone(r.created) });
   const rows = imp.error instanceof ApiError && Array.isArray(imp.error.data.errors) ? (imp.error.data.errors as { row: number; message: string }[]) : [];
   return (
     <Modal title="Import people from CSV" onClose={onClose} wide>
@@ -103,6 +111,8 @@ function ImportPeople({ onClose, onDone }: { onClose: () => void; onDone: (c: Cr
       <input type="file" accept=".csv,text/csv" className="mb-2 block" onChange={async (e) => { const f = e.target.files?.[0]; if (f) setCsv(await f.text()); }} />
       <Textarea rows={8} value={csv} onChange={(e) => setCsv(e.target.value)} className="font-mono text-sm" aria-label="CSV" />
       {rows.length > 0 ? <ul className="mt-3 list-disc pl-5 text-danger">{rows.slice(0, 20).map((r) => <li key={r.row + r.message}>Row {r.row}: {r.message}</li>)}</ul> : <div className="mt-3"><ErrorBox error={imp.error} /></div>}
+      {mail.data?.enabled ? <div className="mt-3"><Checkbox label="Email each new person their sign-in details" hint="Sent in the background. The passwords are also shown to you once." checked={sendEmail} onChange={setSendEmail} /></div>
+        : <p className="mt-3 text-[15px] text-muted">Tip: set SMTP_URL in the server's .env to email sign-in details automatically.</p>}
       <div className="mt-4 flex gap-3"><Button busy={imp.isPending} disabled={!csv.trim()} onClick={() => imp.mutate()}>Import</Button><Button variant="ghost" onClick={onClose}>Cancel</Button></div>
     </Modal>
   );

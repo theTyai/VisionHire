@@ -12,6 +12,7 @@ import { ExamStudents } from './ExamStudents';
 import { ExamLive } from './ExamLive';
 import { ExamResults } from './ExamResults';
 import { IntegrityReport } from './IntegrityReport';
+import { ExamAnalytics } from './ExamAnalytics';
 
 export type AdminQuestion = {
   id: string; type: QuestionType; position: number; title: string; bodyMd: string; topic: string; difficulty: 'EASY' | 'MEDIUM' | 'HARD';
@@ -20,6 +21,7 @@ export type AdminQuestion = {
   tests: { id?: string; input: string; expected: string; isSample: boolean; weight: number }[];
   answerKey: string; tolerance: number; sectionId: string | null;
 };
+export type Certificate = { minPercent: number | null; topN: number | null; signedBy: string };
 export type Pick = { EASY?: number; MEDIUM?: number; HARD?: number };
 export type AdminSection = { id: string; position: number; title: string; durationMinutes: number; pick: Pick | null };
 export type AdminExamDetail = {
@@ -29,6 +31,7 @@ export type AdminExamDetail = {
     id: string; title: string; joinCode: string; instructionsMd: string; status: string; phase: Phase; startsAt: string | null; endsAt: string | null;
     durationMinutes: number; registrationOpen: boolean; maxParticipants: number | null; passingMarks: string | null;
     shuffleQuestions: boolean; shuffleOptions: boolean; proctoring: Partial<ProctoringSettings>; resultsPublished: boolean; pick: Pick | null;
+    allowedIps: string; hasPassword: boolean; practice: boolean; certificate: Certificate | null;
   };
   sections: AdminSection[];
   questions: AdminQuestion[];
@@ -42,7 +45,7 @@ export function AdminExam() {
   const q = useAdminExam(id);
   const tabs = [
     { to: '', label: 'Settings', end: true }, { to: 'questions', label: 'Questions' }, { to: 'students', label: 'Students' },
-    { to: 'live', label: 'Live room' }, { to: 'results', label: 'Results' },
+    { to: 'live', label: 'Live room' }, { to: 'results', label: 'Results' }, { to: 'analytics', label: 'Analytics' },
   ];
   return (
     <div className="min-h-screen">
@@ -75,6 +78,7 @@ export function AdminExam() {
               <Route path="students" element={<ExamStudents exam={q.data} />} />
               <Route path="live" element={<ExamLive exam={q.data} />} />
               <Route path="results" element={<ExamResults exam={q.data} />} />
+              <Route path="analytics" element={<ExamAnalytics exam={q.data} />} />
               <Route path="attempts/:attemptId" element={<IntegrityReport exam={q.data} />} />
             </Routes>
           </>

@@ -20,6 +20,10 @@ export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
   });
   const [pick, setPick] = useState<Pick | null>(a.pick ?? null);
   const [proctoring, setProctoring] = useState<ProctoringSettings>({ ...PRESETS.OFF, ...a.proctoring });
+  const [access, setAccess] = useState({ allowedIps: a.allowedIps ?? '', password: '', removePassword: false, practice: a.practice });
+  const [cert, setCert] = useState<{ on: boolean; minPercent: string; topN: string; signedBy: string }>({
+    on: !!a.certificate, minPercent: a.certificate?.minPercent?.toString() ?? '', topN: a.certificate?.topN?.toString() ?? '', signedBy: a.certificate?.signedBy ?? '',
+  });
   const [saved, setSaved] = useState(false);
   const set = <K extends keyof typeof f>(k: K) => (v: (typeof f)[K]) => { setF({ ...f, [k]: v }); setSaved(false); };
   const refresh = () => { qc.invalidateQueries({ queryKey: examKey(a.id) }); qc.invalidateQueries({ queryKey: ['admin-exams'] }); };
@@ -29,8 +33,14 @@ export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
       ...f, proctoring, pick: exam.sections.length ? null : pick, startsAt: fromLocalInput(f.startsAt), endsAt: fromLocalInput(f.endsAt),
       maxParticipants: f.maxParticipants === '' ? null : Number(f.maxParticipants),
       passingMarks: f.passingMarks === '' ? null : Number(f.passingMarks),
+      allowedIps: access.allowedIps, practice: access.practice,
+      // Only send the password when it changes: the server never sends the old one back.
+      ...(access.removePassword ? { accessPassword: '' } : access.password.trim() ? { accessPassword: access.password } : {}),
+      certificate: cert.on ? {
+        minPercent: cert.minPercent === '' ? null : Number(cert.minPercent), topN: cert.topN === '' ? null : Number(cert.topN), signedBy: cert.signedBy,
+      } : null,
     }),
-    onSuccess: () => { setSaved(true); refresh(); },
+    onSuccess: () => { setSaved(true); setAccess((x) => ({ ...x, password: '', removePassword: false })); refresh(); },
   });
   const checks = useQuery({ queryKey: ['checks', a.id, exam.questions.length, a.startsAt, a.endsAt], queryFn: () => get<{ problems: string[] }>(`/admin/assessments/${a.id}/checks`) });
   const status = useMutation({ mutationFn: (s: string) => post(`/admin/assessments/${a.id}/status`, { status: s }), onSuccess: refresh });
@@ -62,6 +72,41 @@ export function ExamSettings({ exam }: { exam: AdminExamDetail }) {
           {exam.sections.length === 0 && <PickEditor value={pick} onChange={(v) => { setPick(v); setSaved(false); }} />}
         </Card>
         <div className="mt-6"><ProctoringCard value={proctoring} onChange={(v) => { setProctoring(v); setSaved(false); }} /></div>
+        <Card className="mt-6 flex flex-col gap-5">
+          <div>
+            <h2 className="wide text-xl font-bold">Who can start, and extras</h2>
+            <p className="text-muted">Lock the exam to the college network or give it a password the invigilator reads out on the day.</p>
+          </div>
+          <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
+            <Field label="Allowed networks" error={fields.allowedIps}
+              hint={<>One IP address or range per line, like <code>10.1.2.0/24</code>. Leave empty to allow anywhere.</>}>
+              {(id) => <Textarea id={id} rows={4} className="font-mono text-[15px]" placeholder="10.1.2.0/24" value={access.allowedIps}
+                onChange={(e) => { setAccess({ ...access, allowedIps: e.target.value }); setSaved(false); }} />}
+            </Field>
+            <Field label="Exam password" hint={a.hasPassword && !access.removePassword ? 'A password is set. Type a new one to change it.' : 'Optional. Students type it when they press Start.'}>
+              {(id) => (
+                <div className="flex flex-col gap-2">
+                  <Input id={id} value={access.password} autoComplete="off" placeholder={a.hasPassword && !access.removePassword ? '••••••' : ''}
+                    onChange={(e) => { setAccess({ ...access, password: e.target.value, removePassword: false }); setSaved(false); }} />
+                  {a.hasPassword && <Checkbox label="Remove the password" checked={access.removePassword} onChange={(v) => { setAccess({ ...access, removePassword: v, password: '' }); setSaved(false); }} />}
+                </div>
+              )}
+            </Field>
+          </div>
+          <Checkbox label="Practice mode" checked={access.practice} onChange={(v) => { setAccess({ ...access, practice: v }); setSaved(false); }}
+            hint="Students can press Check answer on each question and see their result as soon as they finish. Use it for mock tests, never for a real exam." />
+          <div>
+            <Checkbox label="Give certificates" checked={cert.on} onChange={(v) => { setCert({ ...cert, on: v }); setSaved(false); }}
+              hint="Students who qualify can open and print a certificate once you publish results." />
+            {cert.on && (
+              <div className="mt-3 grid grid-cols-3 gap-4 pl-8 max-sm:grid-cols-1">
+                <Field label="Minimum score (%)" hint="Empty = any score.">{(id) => <Input id={id} type="number" min={0} max={100} value={cert.minPercent} onChange={(e) => { setCert({ ...cert, minPercent: e.target.value }); setSaved(false); }} />}</Field>
+                <Field label="Only the top" hint="Empty = no rank limit.">{(id) => <Input id={id} type="number" min={1} value={cert.topN} onChange={(e) => { setCert({ ...cert, topN: e.target.value }); setSaved(false); }} />}</Field>
+                <Field label="Signed by" hint="Printed at the bottom.">{(id) => <Input id={id} value={cert.signedBy} placeholder="Vision Club" onChange={(e) => { setCert({ ...cert, signedBy: e.target.value }); setSaved(false); }} />}</Field>
+              </div>
+            )}
+          </div>
+        </Card>
         <div className="sticky bottom-0 mt-6 flex items-center gap-4 rounded-xl bg-white/95 p-4 backdrop-blur">
           <Button type="submit" busy={save.isPending}>Save settings</Button>
           {saved && <span className="font-semibold text-brand-ink">Saved.</span>}
