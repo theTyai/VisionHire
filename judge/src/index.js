@@ -1,7 +1,7 @@
 // The judge program. Runs on its own server (decision D8), with no database password.
 // Each worker: ask the backend for a submission -> judge it in its own sandbox box -> report back.
 import os from 'node:os';
-import { judge, type Job } from './judge.js';
+import { judge } from './judge.js';
 import { Box } from './sandbox.js';
 
 const API = (process.env.API_URL ?? 'http://localhost:4000').replace(/\/$/, '');
@@ -20,17 +20,17 @@ if (process.platform !== 'linux') {
 }
 
 const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', 'x-judge-name': NAME };
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let stopping = false;
 
-async function claim(): Promise<Job | null> {
+async function claim() {
   const res = await fetch(`${API}/api/judge/claim`, { method: 'POST', headers, body: '{}' });
   if (res.status === 204) return null;
   if (!res.ok) throw new Error(`claim failed: ${res.status} ${await res.text()}`);
-  return (await res.json()) as Job;
+  return await res.json();
 }
 
-async function report(id: string, result: unknown) {
+async function report(id, result) {
   // Retry a few times: a verdict is too valuable to drop because of a network blip.
   for (let i = 0; i < 5; i++) {
     try {
@@ -38,21 +38,21 @@ async function report(id: string, result: unknown) {
       if (res.ok || res.status === 409) return;
       console.error(`report ${id}: ${res.status} ${await res.text()}`);
     } catch (err) {
-      console.error(`report ${id} failed, retrying:`, (err as Error).message);
+      console.error(`report ${id} failed, retrying:`, err.message);
     }
     await sleep(1000 * 2 ** i);
   }
 }
 
-async function worker(n: number) {
+async function worker(n) {
   const box = new Box(BOX_START + n);
   let idle = 250;
   while (!stopping) {
-    let job: Job | null = null;
+    let job = null;
     try {
       job = await claim();
     } catch (err) {
-      console.error(`worker ${n}:`, (err as Error).message);
+      console.error(`worker ${n}:`, err.message);
       await sleep(3000);
       continue;
     }
@@ -76,8 +76,12 @@ async function worker(n: number) {
   }
 }
 
-process.on('SIGINT', () => { stopping = true; });
-process.on('SIGTERM', () => { stopping = true; });
+process.on('SIGINT', () => {
+  stopping = true;
+});
+process.on('SIGTERM', () => {
+  stopping = true;
+});
 console.log(`Judge "${NAME}" starting ${WORKERS} worker(s) against ${API}`);
 await Promise.all(Array.from({ length: WORKERS }, (_, i) => worker(i)));
 console.log('Judge stopped.');

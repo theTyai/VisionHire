@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { sameOutput } from '../src/compare.js';
-import { judge, verdictFromMeta, type Job } from '../src/judge.js';
-import { parseMeta, type Box, type RunLimits, type RunResult } from '../src/sandbox.js';
+import { judge, verdictFromMeta } from '../src/judge.js';
+import { parseMeta } from '../src/sandbox.js';
 
 describe('output comparison', () => {
   it('ignores trailing spaces and final newlines only', () => {
@@ -32,40 +32,60 @@ describe('isolate meta file', () => {
  * (compile, run each test, compare, stop after 3 time-outs) can be tested on a machine without isolate.
  * It is NOT a sandbox and is not available to the real judge.
  */
-class FolderBox implements Pick<Box, 'init' | 'cleanup' | 'write' | 'read' | 'exec'> {
+class FolderBox {
   dir = '';
   id = 0;
-  async init() { this.dir = await mkdtemp(path.join(tmpdir(), 'vc-judge-test-')); }
-  async cleanup() { await rm(this.dir, { recursive: true, force: true }); }
-  write(name: string, content: string) { return writeFile(path.join(this.dir, name), content); }
-  async read(name: string) { return readFile(path.join(this.dir, name), 'utf8').catch(() => ''); }
-  exec(command: string[], limits: RunLimits): Promise<RunResult> {
+  async init() {
+    this.dir = await mkdtemp(path.join(tmpdir(), 'vc-judge-test-'));
+  }
+  async cleanup() {
+    await rm(this.dir, { recursive: true, force: true });
+  }
+  write(name, content) {
+    return writeFile(path.join(this.dir, name), content);
+  }
+  async read(name) {
+    return readFile(path.join(this.dir, name), 'utf8').catch(() => '');
+  }
+  exec(command, limits) {
     return new Promise((resolve) => {
       const started = Date.now();
       const child = execFile(command[0], command.slice(1), { cwd: this.dir, timeout: limits.timeMs, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
-        const e = err as (NodeJS.ErrnoException & { killed?: boolean; code?: number }) | null;
+        const e = err;
         const status = !e ? undefined : e.killed ? 'TO' : 'RE';
         resolve({ meta: { status, time: (Date.now() - started) / 1000 }, stdout, stderr });
       });
-      if (limits.stdinFile) readFile(path.join(this.dir, limits.stdinFile)).then((b) => { child.stdin?.end(b); });
+      if (limits.stdinFile)
+        readFile(path.join(this.dir, limits.stdinFile)).then((b) => {
+          child.stdin?.end(b);
+        });
       else child.stdin?.end();
     });
   }
 }
 
-const job = (over: Partial<Job>): Job => ({
-  id: 'x', claimId: 'c', language: 'PYTHON', code: '', sampleOnly: false, timeLimitMs: 1000, memoryLimitMb: 256,
+const job = (over) => ({
+  id: 'x',
+  claimId: 'c',
+  language: 'PYTHON',
+  code: '',
+  sampleOnly: false,
+  timeLimitMs: 1000,
+  memoryLimitMb: 256,
   tests: [
     { input: '1 2\n', expected: '3\n', sample: true },
     { input: '5 5\n', expected: '10\n', sample: false },
   ],
   ...over,
 });
-const box = () => new FolderBox() as unknown as Box;
+const box = () => new FolderBox();
 
 describe('judging (with a test-only folder runner)', () => {
   it('accepts a correct C++ program', async () => {
-    const r = await judge(job({ language: 'CPP', code: '#include <iostream>\nint main(){long long a,b;std::cin>>a>>b;std::cout<<a+b<<"\\n";}' }), box());
+    const r = await judge(
+      job({ language: 'CPP', code: '#include <iostream>\nint main(){long long a,b;std::cin>>a>>b;std::cout<<a+b<<"\\n";}' }),
+      box(),
+    );
     expect(r.compileError).toBe(false);
     expect(r.tests.map((t) => t.verdict)).toEqual(['ACCEPTED', 'ACCEPTED']);
     expect(r.tests[0].output).toContain('3');

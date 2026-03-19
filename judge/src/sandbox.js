@@ -10,20 +10,8 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const ISOLATE = process.env.ISOLATE_BIN ?? 'isolate';
 
-export type Meta = {
-  status?: 'RE' | 'SG' | 'TO' | 'XX';
-  time?: number;        // CPU seconds
-  'time-wall'?: number;
-  'cg-mem'?: number;    // KB
-  'max-rss'?: number;   // KB
-  'cg-oom-killed'?: number;
-  exitcode?: number;
-  exitsig?: number;
-  message?: string;
-};
-
-export function parseMeta(text: string): Meta {
-  const meta: Record<string, string | number> = {};
+export function parseMeta(text) {
+  const meta = {};
   for (const line of text.split('\n')) {
     const i = line.indexOf(':');
     if (i < 0) continue;
@@ -31,22 +19,14 @@ export function parseMeta(text: string): Meta {
     const value = line.slice(i + 1);
     meta[key] = /^-?[\d.]+$/.test(value) ? Number(value) : value;
   }
-  return meta as Meta;
+  return meta;
 }
 
-export type RunLimits = {
-  timeMs: number;
-  memoryMb: number;
-  processes: number;
-  outputKb?: number;
-  stdinFile?: string;  // inside the box
-};
-
-export type RunResult = { meta: Meta; stdout: string; stderr: string };
-
 export class Box {
-  private dir = '';
-  constructor(public id: number) {}
+  dir = '';
+  constructor(id) {
+    this.id = id;
+  }
 
   /** Creates a fresh, empty box. Anything a previous program left behind is gone. */
   async init() {
@@ -59,11 +39,11 @@ export class Box {
     await run(ISOLATE, ['--cg', `--box-id=${this.id}`, '--cleanup']).catch(() => {});
   }
 
-  write(name: string, content: string) {
+  write(name, content) {
     return writeFile(path.join(this.dir, name), content);
   }
 
-  async read(name: string, maxBytes = 1 << 20): Promise<string> {
+  async read(name, maxBytes = 1 << 20) {
     try {
       const buf = await readFile(path.join(this.dir, name));
       return buf.subarray(0, maxBytes).toString('utf8');
@@ -73,31 +53,38 @@ export class Box {
   }
 
   /** Runs one command inside the box with the given limits. */
-  async exec(command: string[], limits: RunLimits): Promise<RunResult> {
+  async exec(command, limits) {
     const metaFile = `/tmp/vc-judge-meta-${this.id}.txt`;
     await rm(metaFile, { force: true });
     const seconds = limits.timeMs / 1000;
     const args = [
-      '--cg', `--box-id=${this.id}`,
+      '--cg',
+      `--box-id=${this.id}`,
       `--time=${seconds}`,
-      `--wall-time=${seconds * 3 + 1}`,       // stops programs that sleep or wait forever
+      `--wall-time=${seconds * 3 + 1}`, // stops programs that sleep or wait forever
       `--extra-time=0.2`,
-      `--cg-mem=${limits.memoryMb * 1024}`,   // KB, counted by the kernel for the whole box
+      `--cg-mem=${limits.memoryMb * 1024}`, // KB, counted by the kernel for the whole box
       `--processes=${limits.processes}`,
-      `--fsize=${limits.outputKb ?? 65536}`,  // biggest file the program may write, KB
+      `--fsize=${limits.outputKb ?? 65536}`, // biggest file the program may write, KB
       '--open-files=64',
-      '-E', 'PATH=/usr/local/bin:/usr/bin:/bin', '-E', 'HOME=/box',
+      '-E',
+      'PATH=/usr/local/bin:/usr/bin:/bin',
+      '-E',
+      'HOME=/box',
       `--meta=${metaFile}`,
-      `--stdout=stdout.txt`, `--stderr=stderr.txt`,
+      `--stdout=stdout.txt`,
+      `--stderr=stderr.txt`,
       ...(limits.stdinFile ? [`--stdin=${limits.stdinFile}`] : []),
-      '--run', '--', ...command,
+      '--run',
+      '--',
+      ...command,
     ];
     try {
       await run(ISOLATE, args, { maxBuffer: 1 << 20 });
     } catch (err) {
       // isolate exits with 1 when the program failed (that is a normal verdict) and 2+ on its own errors.
-      const code = (err as { code?: number }).code;
-      if (code !== 1) throw new Error(`isolate failed (exit ${code}): ${(err as Error).message}`);
+      const code = err.code;
+      if (code !== 1) throw new Error(`isolate failed (exit ${code}): ${err.message}`);
     }
     const meta = parseMeta(await readFile(metaFile, 'utf8').catch(() => 'status:XX\n'));
     return { meta, stdout: await this.read('stdout.txt', 8 << 20), stderr: await this.read('stderr.txt', 64 << 10) };

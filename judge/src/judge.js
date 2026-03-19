@@ -1,23 +1,11 @@
 // Judges one submission: compile once, then run each test inside a fresh sandbox run.
 import { sameOutput } from './compare.js';
-import { LANGUAGES, type Language } from './languages.js';
-import type { Box, Meta } from './sandbox.js';
-
-export type Job = {
-  id: string; claimId: string; language: Language; code: string; sampleOnly: boolean;
-  timeLimitMs: number; memoryLimitMb: number;
-  // expected is null for "Run with my input": there is nothing to compare, the student just sees the output.
-  tests: { input: string; expected: string | null; sample: boolean }[];
-};
-
-export type Verdict = 'ACCEPTED' | 'WRONG_ANSWER' | 'RUNTIME_ERROR' | 'TIME_LIMIT' | 'MEMORY_LIMIT' | 'JUDGE_ERROR';
-export type TestResult = { verdict: Verdict; timeMs?: number; memoryKb?: number; output?: string };
-export type JobResult = { claimId: string; compileError: boolean; compileOutput?: string; tests: TestResult[] };
+import { LANGUAGES } from './languages.js';
 
 /** Decision D5: after this many time-outs, the remaining tests count as failed without running. */
 export const MAX_TIMEOUTS = 3;
 
-export function verdictFromMeta(meta: Meta, memoryLimitKb: number): Verdict | null {
+export function verdictFromMeta(meta, memoryLimitKb) {
   if (meta['cg-oom-killed'] || (meta['cg-mem'] ?? 0) > memoryLimitKb) return 'MEMORY_LIMIT';
   if (meta.status === 'TO') return 'TIME_LIMIT';
   if (meta.status === 'SG' || meta.status === 'RE') return 'RUNTIME_ERROR';
@@ -25,7 +13,7 @@ export function verdictFromMeta(meta: Meta, memoryLimitKb: number): Verdict | nu
   return null; // ran normally; compare the output
 }
 
-export async function judge(job: Job, box: Box): Promise<JobResult> {
+export async function judge(job, box) {
   const lang = LANGUAGES[job.language];
   if (!lang) return { claimId: job.claimId, compileError: true, compileOutput: 'Unknown language.', tests: [] };
   await box.init();
@@ -41,7 +29,7 @@ export async function judge(job: Job, box: Box): Promise<JobResult> {
     }
     const timeMs = job.timeLimitMs * lang.timeFactor + lang.extraTimeMs;
     const memoryMb = job.memoryLimitMb + lang.extraMemoryMb;
-    const results: TestResult[] = [];
+    const results = [];
     let timeouts = 0;
     for (const test of job.tests) {
       if (timeouts >= MAX_TIMEOUTS) {
