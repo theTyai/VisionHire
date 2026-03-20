@@ -51,13 +51,18 @@ The admin Overview page shows **Judge: Connected** once it is running.
 
 ## Time limits
 
-Java and Python are slower, so they get more time than the limit set on the question:
+Java, Python and JavaScript are slower, so they get more time than the limit set on the question:
 
 | Language | Time allowed |
 |---|---|
 | C, C++ | the question's limit |
 | Java | 2 × limit + 1 second |
 | Python | 3 × limit |
+| JavaScript (Node.js) | 2 × limit + 0.2 seconds |
+
+JavaScript uses the `node` that is already installed on the judge server (the judge itself runs on Node.js). If it lives somewhere other than `/usr/bin/node`, set `NODE_BIN` in `judge/.env`.
+
+"Run with my input" sends one test with no expected output. The judge runs it in the same sandbox and only reports what the program printed.
 
 Change these in `judge/src/languages.ts`.
 
