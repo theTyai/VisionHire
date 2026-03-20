@@ -22,16 +22,16 @@ The design and the reasons behind it are explained in plain language in [docs/ho
 
 | Folder | What it is | Language |
 |---|---|---|
-| `server/` | The backend: all the rules, the database, the timer | TypeScript, Express, PostgreSQL |
-| `web/` | The website people see | TypeScript, React |
-| `judge/` | A separate program that runs students' code safely, on its own server | TypeScript, isolate |
+| `server/` | The backend: all the rules, the database, the timer | JavaScript (Node.js), Express, PostgreSQL |
+| `web/` | The website people see | JavaScript, React |
+| `judge/` | A separate program that runs students' code safely, on its own server | JavaScript (Node.js), isolate |
 | `deploy/` | Files for the real servers: Nginx, systemd, backups | |
 | `loadtest/` | A script that pretends to be 300 students | k6 |
 | `docs/` | Explanations and guides | |
 
 ## Run it on your computer
 
-You need **Node.js 20 or newer** and **PostgreSQL 16** installed.
+You need **Node.js 22 or newer** and **PostgreSQL 16** installed.
 
 ```bash
 # 1. Install everything (once)
@@ -78,7 +78,7 @@ On Windows, use PowerShell or Git Bash. `copy server\.env.example server\.env` w
 
 ```bash
 npm test                                   # backend and judge tests
-npm run typecheck                          # TypeScript checks for all three parts
+npm run build                              # checks the website builds
 ```
 
 The backend tests need a separate, empty test database:

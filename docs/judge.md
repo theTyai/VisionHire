@@ -25,11 +25,10 @@ cd ..
 isolate is also available as an apt package for recent Ubuntu versions; the isolate README explains how.
 
 ```bash
-# 3. Node.js 20 or newer, then the judge itself
+# 3. Node.js 22 or newer, then the judge itself
 #    (copy the project to /opt/vision-club first)
 cd /opt/vision-club
 npm install
-npm run build --workspace judge
 cp judge/.env.example judge/.env
 #    Edit judge/.env: API_URL = your site, JUDGE_TOKEN = the same value as in server/.env,
 #    JUDGE_WORKERS = number of CPUs minus 2.
@@ -64,7 +63,7 @@ JavaScript uses the `node` that is already installed on the judge server (the ju
 
 "Run with my input" sends one test with no expected output. The judge runs it in the same sandbox and only reports what the program printed.
 
-Change these in `judge/src/languages.ts`.
+Change these in `judge/src/languages.js`.
 
 ## How busy will it be?
 

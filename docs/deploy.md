@@ -15,7 +15,7 @@ Both on Ubuntu 24.04. You also need a domain name (for HTTPS).
 # Software
 sudo apt update
 sudo apt install -y nginx postgresql certbot python3-certbot-nginx
-# Install Node.js 20 or newer from https://nodejs.org (or NodeSource)
+# Install Node.js 22 or newer from https://nodejs.org (or NodeSource)
 
 # A user for the app, and the database
 sudo adduser --system --group visionclub
@@ -26,10 +26,8 @@ sudo -u postgres createdb -O visionclub vision_club
 sudo mkdir -p /opt/vision-club && sudo chown $USER /opt/vision-club
 git clone <your repository> /opt/vision-club
 cd /opt/vision-club
-git checkout rebuild        # or main, once merged
 npm install
-npm run build --workspace server
-npm run build --workspace web
+npm run build --workspace web    # the backend is plain JavaScript and needs no build
 
 # Settings
 cp server/.env.example server/.env
@@ -104,7 +102,7 @@ pg_restore --no-owner -d vision_club_restore_test /var/backups/vision-club/<file
 cd /opt/vision-club
 git pull
 npm install
-npm run build --workspace server && npm run build --workspace web
+npm run build --workspace web
 sudo -u visionclub npm run db:migrate --workspace server
 sudo systemctl restart vision-club
 ```

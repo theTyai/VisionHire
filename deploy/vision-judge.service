@@ -9,7 +9,7 @@ Requires=isolate.service
 
 [Service]
 WorkingDirectory=/opt/vision-club/judge
-ExecStart=/usr/bin/node --env-file=.env dist/index.js
+ExecStart=/usr/bin/node --env-file=.env src/index.js
 Restart=always
 RestartSec=3
 

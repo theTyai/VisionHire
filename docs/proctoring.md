@@ -29,7 +29,7 @@ Admins pick a preset on the exam's Settings page, then change any single setting
 
 "Off" is right for casual quizzes. "Practice" only records, so you can see behaviour without punishing anyone. "Strict" is for placement-style tests.
 
-The settings live in `server/src/proctoring/rules.ts`. The exam screen part is `web/src/pages/exam/proctor.tsx`.
+The settings live in `server/src/proctoring/rules.js`. The exam screen part is `web/src/pages/exam/proctor.jsx`.
 
 ## What is noticed
 

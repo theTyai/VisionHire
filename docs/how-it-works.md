@@ -26,6 +26,10 @@ Student or admin's browser
 
 There is no Redis, no WebSockets and no separate worker process. At 300 students they are not needed, and every extra part is one more thing that can break on exam day. The browser simply asks for news every few seconds.
 
+## Plain JavaScript
+
+All three parts are plain, modern JavaScript (ES modules, `import`/`export`), so there is no build step for the backend or the judge: `node src/server.js` runs it directly. Every piece of data that comes in from a browser or the judge is checked at runtime with **Zod** (look for `z.object(...)` near each route), which is what really keeps bad data out. The website is built by Vite, which understands `.jsx` (HTML-like tags inside JavaScript) out of the box.
+
 ## Where to find things in the backend
 
 ```
@@ -43,11 +47,11 @@ server/src/
 ├── questions/     question checks and CSV import
 ├── db/            table definitions, migrations, demo data
 ├── lib/           small helpers: errors, rate limits, admin log, optional email
-├── app.ts         puts all the routes together
-└── server.ts      starts everything
+├── app.js         puts all the routes together
+└── server.js      starts everything
 ```
 
-Each folder has a `routes.ts` (what URLs exist) and, where needed, a file with the logic. Every file starts with a comment saying what it is for.
+Each folder has a `routes.js` (what URLs exist) and, where needed, a file with the logic. Every file starts with a comment saying what it is for.
 
 ## The important decisions
 
@@ -55,13 +59,13 @@ Each folder has a `routes.ts` (what URLs exist) and, where needed, a file with t
 When a student presses Start, the server writes down when their exam ends (`attempts.ends_at`). The countdown in the browser is only a display. Changing the laptop's clock does nothing, because the server checks its own clock on every save.
 
 ### Every answer has a version number
-Each change in the browser gets a number that only goes up. The server keeps an answer only if its number is higher than the stored one. So if an old save arrives late (slow Wi-Fi), it can never overwrite a newer answer. See `attempts/routes.ts`, the `PUT /answers` route.
+Each change in the browser gets a number that only goes up. The server keeps an answer only if its number is higher than the stored one. So if an old save arrives late (slow Wi-Fi), it can never overwrite a newer answer. See `attempts/routes.js`, the `PUT /answers` route.
 
 ### "Saved" means really saved
-The top bar says **All answers saved** only after the server has confirmed every answer. Until then, unsent answers wait in the browser (also in `localStorage`, so a refresh doesn't lose them) and are retried. If the internet drops, the bar says **Offline** and the exam keeps working. See `web/src/pages/exam/engine.tsx`.
+The top bar says **All answers saved** only after the server has confirmed every answer. Until then, unsent answers wait in the browser (also in `localStorage`, so a refresh doesn't lose them) and are retried. If the internet drops, the bar says **Offline** and the exam keeps working. See `web/src/pages/exam/engine.jsx`.
 
 ### The moment time runs out
-Once a second, the backend closes every exam whose time is up (`attempts/finalize.js`). A save that arrives at that same moment could cause trouble, so the two use a database **lock**: a save holds the attempt "for share", closing needs it "for update", so one always waits for the other. The result is always clear: either the answer was saved before the end and counts, or the student is told it was too late. The tests check this (`server/test/exam-flow.test.ts`).
+Once a second, the backend closes every exam whose time is up (`attempts/finalize.js`). A save that arrives at that same moment could cause trouble, so the two use a database **lock**: a save holds the attempt "for share", closing needs it "for update", so one always waits for the other. The result is always clear: either the answer was saved before the end and counts, or the student is told it was too late. The tests check this (`server/test/exam-flow.test.js`).
 
 A small grace period (`SAVE_GRACE_SECONDS`, 3 seconds) lets answers that were already on their way arrive.
 
@@ -124,7 +128,7 @@ The browser watches for things like leaving the tab, pasting, leaving fullscreen
 
 ## The database
 
-19 tables. Definitions are in `server/src/db/schema.ts`; the SQL that creates them is in `server/drizzle/`.
+19 tables. Definitions are in `server/src/db/schema.js`; the SQL that creates them is in `server/drizzle/`.
 
 | Table | One row is | Worth knowing |
 |---|---|---|
@@ -149,25 +153,25 @@ The browser watches for things like leaving the tab, pasting, leaving fullscreen
 
 "Upcoming", "live" and "ended" are not stored; they are worked out from the times, so they can never be wrong.
 
-**Changing a table:** edit `server/src/db/schema.ts`, run `npm run db:generate --workspace server` to create a migration file, check it, then run `npm run db:migrate --workspace server`.
+**Changing a table:** edit `server/src/db/schema.js`, run `npm run db:generate --workspace server` to create a migration file, check it, then run `npm run db:migrate --workspace server`.
 
 ## The website
 
 ```
 web/src/
-├── pages/Auth.tsx         sign in and registration
-├── pages/Dashboard.tsx    the student's home page
-├── pages/exam/Lobby.tsx   instructions and waiting room
-├── pages/exam/engine.tsx  saving answers and keeping time (the heart of the exam)
-├── pages/exam/Exam.tsx    the exam screen with the answer sheet
-├── pages/exam/Coding.tsx  the code editor screen
-├── pages/exam/proctor.tsx the anti-cheat watcher (reports events, webcam, fullscreen)
-├── pages/Result.tsx       a student's result and the leaderboard
-├── pages/Certificate.tsx  the printable certificate
-├── pages/SystemCheck.tsx  browser and camera test before the exam
-├── pages/admin/…          the admin pages (Bank.tsx, ExamAnalytics.tsx, IntegrityReport.tsx…)
-├── components/ui.tsx      buttons, fields and other shared pieces
-└── lib/api.ts             how the website talks to the backend
+├── pages/Auth.jsx         sign in and registration
+├── pages/Dashboard.jsx    the student's home page
+├── pages/exam/Lobby.jsx   instructions and waiting room
+├── pages/exam/engine.jsx  saving answers and keeping time (the heart of the exam)
+├── pages/exam/Exam.jsx    the exam screen with the answer sheet
+├── pages/exam/Coding.jsx  the code editor screen
+├── pages/exam/proctor.jsx the anti-cheat watcher (reports events, webcam, fullscreen)
+├── pages/Result.jsx       a student's result and the leaderboard
+├── pages/Certificate.jsx  the printable certificate
+├── pages/SystemCheck.jsx  browser and camera test before the exam
+├── pages/admin/…          the admin pages (Bank.jsx, ExamAnalytics.jsx, IntegrityReport.jsx…)
+├── components/ui.jsx      buttons, fields and other shared pieces
+└── lib/api.js             how the website talks to the backend
 ```
 
 Colours and fonts are in `web/src/index.css`. The look is based on an OMR answer sheet, so students already know how it works.

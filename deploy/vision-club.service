@@ -8,7 +8,7 @@ After=network.target postgresql.service
 [Service]
 User=visionclub
 WorkingDirectory=/opt/vision-club/server
-ExecStart=/usr/bin/node --env-file=.env dist/server.js
+ExecStart=/usr/bin/node --env-file=.env src/server.js
 Restart=always
 RestartSec=2
 Environment=NODE_ENV=production
