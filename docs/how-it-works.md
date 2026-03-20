@@ -35,10 +35,14 @@ server/src/
 ├── attempts/      the exam itself: open, autosave, submit, auto-submit, scoring
 ├── submissions/   the judge's door: hand out code, receive verdicts
 ├── results/       ranking, leaderboard, CSV export, rescoring
-├── admin/         exams and questions, people, live room, extend time
+├── admin/         exams and questions, sections, people, live room, extend time,
+│                  question bank, analytics, announcements and problem reports, integrity reports
+├── proctoring/    anti-cheat rules, integrity events, webcam snapshots
+├── plagiarism/    finds students whose code or wrong answers look alike
+├── access/        allowed networks (IP ranges) for an exam
 ├── questions/     question checks and CSV import
 ├── db/            table definitions, migrations, demo data
-├── lib/           small helpers: errors, rate limits, admin log
+├── lib/           small helpers: errors, rate limits, admin log, optional email
 ├── app.ts         puts all the routes together
 └── server.ts      starts everything
 ```
@@ -83,6 +87,8 @@ All 300 students may share one campus internet address. Limiting by address woul
 ### Scoring
 - **Single choice:** full marks if right, minus the negative marks if wrong, 0 if blank.
 - **Multiple select:** full marks only for exactly the right set. With partial marks on, picking only right options earns a share (2 of 3 right = 2/3); any wrong pick counts as wrong.
+- **Number answer:** right if it is within the tolerance the admin set (answer 3.5 with tolerance 0.1 accepts 3.4 to 3.6). "3.50" and "3.5" are the same.
+- **Short text:** right if it matches one of the accepted answers, ignoring capitals, extra spaces and a final full stop.
 - **Coding:** marks × (weight of tests passed ÷ total weight). The **best** submission counts (decision D2). Code written but never submitted is submitted when time ends (D4).
 
 Ties in the ranking go to more coding problems fully solved, then to whoever finished in less time.
@@ -95,9 +101,30 @@ Student code could try to delete files, read the hidden tests, or attack the net
 
 After three tests time out, the remaining tests count as failed without running (decision D5), so one endless loop cannot block the queue.
 
+### Sections and random questions
+An exam can be split into **sections**, each with its own timer (Aptitude 20 minutes, then Coding 60). Students do them in order. When a section's time ends, or the student presses "Next section", it closes for good: the server refuses any answer to a closed section, so going back is impossible even with tricks in the browser.
+
+Each section (or the whole exam) can also **pick questions at random**: "2 easy, 2 medium, 1 hard out of the 20 I wrote". Every student gets a different set of the same difficulty mix, so copying from a neighbour stops working. The pick is made once, when the student presses Start, and stored in their attempt.
+
+### Anti-cheat, in one paragraph
+The browser watches for things like leaving the tab, pasting, leaving fullscreen or a second face on the camera, and reports them to the server. **The server counts them and decides** what happens (a warning, or submitting the exam), so a student cannot switch the counter off in their browser. The admin sees a colour (green, amber, red) per student and a full timeline. Nothing is decided automatically against a student except what the admin set as a rule. All the details are in [proctoring.md](proctoring.md).
+
+### Who can start an exam
+- **Allowed networks:** a list of IP addresses or ranges, like `10.1.2.0/24` for a college lab. Students elsewhere see a clear message and cannot start. Empty means anywhere.
+- **Exam password:** a word the invigilator reads out on the day. It is stored hashed (like account passwords), and Start is rate limited so it cannot be guessed by trying many.
+
+### Extras for a complete OA platform
+- **Question bank** (admin menu): questions kept outside any exam. "Save all to bank" on an exam copies its questions in; "Add from bank" copies them into another exam. The exam always gets its own copy, so editing the bank never changes an exam that already ran.
+- **Analytics** (exam tab): score spread, and for each question how many got it right, skipped it, which options were picked, and the average time spent. A question almost nobody got right often has a wrong answer key.
+- **Announcements and "Report a problem":** the admin types an announcement in the live room and every student sees it as a banner within about 15 seconds. Students can report a broken question; the admin replies from the live room. This rides on the check-in the exam screen already does every 15 seconds, so no WebSockets were needed.
+- **Certificates:** turn on in settings with a minimum score and/or "only the top N". Once results are published, students who qualify can open a printable certificate (Print → Save as PDF).
+- **Practice mode:** students can press "Check answer" and see their result as soon as they finish. For mock tests only.
+- **Coding extras:** JavaScript, "Run with my input" (try your own test), and a dark editor with bigger fonts. The choice is remembered on that computer.
+- **Email (optional):** with `SMTP_URL` set, admins can email students their sign-in details when adding or importing them. Without it, nothing changes.
+
 ## The database
 
-11 tables. Definitions are in `server/src/db/schema.ts`; the SQL that creates them is in `server/drizzle/`.
+19 tables. Definitions are in `server/src/db/schema.ts`; the SQL that creates them is in `server/drizzle/`.
 
 | Table | One row is | Worth knowing |
 |---|---|---|
@@ -105,12 +132,19 @@ After three tests time out, the remaining tests count as failed without running 
 | `sessions` | A signed-in browser | Delete it to sign that browser out |
 | `assessments` | An exam | Opening and closing time, duration, settings |
 | `registrations` | A student allowed into an exam | Cannot register twice |
-| `questions` | A question in one exam | Single choice, multiple select or coding |
+| `questions` | A question in one exam | Single, multiple, number, short text or coding |
 | `options` | A choice | `is_correct` never leaves the server during an exam |
 | `test_cases` | Input and expected output | Only samples are shown to students |
 | `attempts` | One student taking one exam | Holds `ends_at`, the student's question order, and the score |
 | `answers` | The latest answer to one question | Holds the version number |
 | `submissions` | Code sent to the judge | Also works as the judge's queue |
+| `sections` | A timed part of an exam | Has its own duration and random pick |
+| `integrity_events` | Something suspicious the exam noticed | Tab switch, paste, no face… with the time |
+| `snapshots` | A webcam photo or screenshot | The image is a file in `UPLOAD_DIR`; deleted after 30 days |
+| `similarity_pairs` | Two students whose answers look alike | Filled by the plagiarism check |
+| `bank_questions` | A reusable question | Stored as the same JSON an admin sends to create one |
+| `announcements` | A notice to everyone in an exam | Shown as a banner |
+| `issues` | A problem a student reported | With the admin's reply |
 | `admin_log` | Something an admin did | Shown on the Activity log page |
 
 "Upcoming", "live" and "ended" are not stored; they are worked out from the times, so they can never be wrong.
@@ -127,8 +161,11 @@ web/src/
 ├── pages/exam/engine.tsx  saving answers and keeping time (the heart of the exam)
 ├── pages/exam/Exam.tsx    the exam screen with the answer sheet
 ├── pages/exam/Coding.tsx  the code editor screen
+├── pages/exam/proctor.tsx the anti-cheat watcher (reports events, webcam, fullscreen)
 ├── pages/Result.tsx       a student's result and the leaderboard
-├── pages/admin/…          the admin pages
+├── pages/Certificate.tsx  the printable certificate
+├── pages/SystemCheck.tsx  browser and camera test before the exam
+├── pages/admin/…          the admin pages (Bank.tsx, ExamAnalytics.tsx, IntegrityReport.tsx…)
 ├── components/ui.tsx      buttons, fields and other shared pieces
 └── lib/api.ts             how the website talks to the backend
 ```
@@ -137,4 +174,4 @@ Colours and fonts are in `web/src/index.css`. The look is based on an OMR answer
 
 ## What was left out on purpose
 
-Email (an admin resets passwords instead), a shared question bank (copy an exam instead), a live leaderboard during exams (it would reveal right answers), pause, and proctoring beyond an optional tab-switch counter. Each can be added later if a real need appears.
+A live leaderboard during exams (it would reveal right answers), pausing an exam, AI video analysis on the server (face checks run in the student's browser instead, so no video is uploaded), and live video calls with invigilators. Each can be added later if a real need appears.

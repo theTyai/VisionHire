@@ -2,8 +2,19 @@
 
 A website for Vision Club's online exams: multiple-choice quizzes and coding rounds for up to about 300 students at once.
 
-- **Students** sign in, join an exam with a code, wait in the waiting room, take the exam, and see their results.
-- **Admins** create exams, add questions (one by one or by CSV), add students, watch the live room, add time, and publish results.
+- **Students** sign in, join an exam with a code, check their camera and browser, take the exam, and see their results and certificate.
+- **Admins** create exams, add questions (one by one, by CSV or from the question bank), add students, watch the live room, send announcements, add time, review integrity reports, and publish results.
+
+What an exam can include:
+
+| Feature | Where to read more |
+|---|---|
+| Single choice, multiple select, number, short text and coding questions (C, C++, Java, Python, JavaScript) | [how-it-works.md](docs/how-it-works.md#scoring) |
+| Timed sections (for example Aptitude 20 min, then Coding 60 min) and a random set of questions per student | [how-it-works.md](docs/how-it-works.md#sections-and-random-questions) |
+| Anti-cheat: tab switches, copy/paste, fullscreen, devtools, second screen, webcam face checks, screen sharing, auto-submit | [proctoring.md](docs/proctoring.md) |
+| Plagiarism check for code and for matching wrong answers | [proctoring.md](docs/proctoring.md#plagiarism-check) |
+| Question bank, analytics, announcements, "Report a problem", certificates, practice mode | [how-it-works.md](docs/how-it-works.md#extras-for-a-complete-oa-platform) |
+| Lock an exam to the college network or give it a password | [how-it-works.md](docs/how-it-works.md#who-can-start-an-exam) |
 
 The design and the reasons behind it are explained in plain language in [docs/how-it-works.md](docs/how-it-works.md). Start there if you are new to the project.
 
@@ -49,7 +60,15 @@ Open http://localhost:5173 and sign in:
 | Admin | admin@visionclub.local | password123 |
 | Student | student1@visionclub.local … student5@visionclub.local | password123 |
 
-The demo exam is already live, with join code `DEMO24`.
+Three demo exams are already live:
+
+| Join code | What it shows |
+|---|---|
+| `DEMO24` | A normal round with MCQs and a coding question, light proctoring |
+| `PLACE1` | Strict proctoring, webcam, two timed sections, number and text answers |
+| `PRAC01` | Practice mode (check each answer) and a certificate |
+
+Before an exam, students can test their browser and camera at http://localhost:5173/system-check.
 
 On Windows, use PowerShell or Git Bash. `copy server\.env.example server\.env` works instead of `cp`.
 
@@ -71,7 +90,7 @@ TEST_DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/vision_club_test npm t
 
 ## Going live
 
-Follow [docs/deploy.md](docs/deploy.md). In short: one Linux server for the website and database, plus a second one for the judge if your exam has coding questions. Do the load test in [docs/load-test.md](docs/load-test.md) before a real event.
+Follow [docs/deploy.md](docs/deploy.md). If you turn on webcam snapshots, back up the `server/uploads` folder too. In short: one Linux server for the website and database, plus a second one for the judge if your exam has coding questions. Do the load test in [docs/load-test.md](docs/load-test.md) before a real event.
 
 ## The old app
 
