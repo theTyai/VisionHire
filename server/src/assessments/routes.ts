@@ -1,0 +1,122 @@
+// What participants can see and do with exams: list, join by code, read instructions, start.
+import { Router } from 'express';
+import { and, asc, eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db/client.js';
+import { assessments, attempts, questions, registrations, type Paper } from '../db/schema.js';
+import { HttpError, conflict, idParam, notFound, parse } from '../lib/http.js';
+import { shuffle, toNum } from '../lib/util.js';
+import { phaseOf } from './phase.js';
+import { optionsFor } from '../questions/load.js';
+
+export const assessmentsRouter = Router();
+
+/** The exam, if this user is registered for it and it is published. Otherwise "not found". */
+export async function registeredAssessment(assessmentId: string, userId: string) {
+  const [row] = await db.select({ a: assessments })
+    .from(assessments)
+    .innerJoin(registrations, and(eq(registrations.assessmentId, assessments.id), eq(registrations.userId, userId)))
+    .where(and(eq(assessments.id, assessmentId), sql`${assessments.status} IN ('PUBLISHED','ARCHIVED')`));
+  if (!row) throw notFound('That exam');
+  return row.a;
+}
+
+const attemptSummary = (t: typeof attempts.$inferSelect | null) => t && ({
+  id: t.id, endsAt: t.endsAt, submittedAt: t.submittedAt, submitReason: t.submitReason,
+});
+
+assessmentsRouter.get('/', async (req, res) => {
+  const rows = await db.select({ a: assessments, t: attempts })
+    .from(registrations)
+    .innerJoin(assessments, eq(assessments.id, registrations.assessmentId))
+    .leftJoin(attempts, and(eq(attempts.assessmentId, assessments.id), eq(attempts.userId, req.user!.id)))
+    .where(and(eq(registrations.userId, req.user!.id), sql`${assessments.status} IN ('PUBLISHED','ARCHIVED')`))
+    .orderBy(asc(assessments.startsAt));
+  const now = new Date();
+  res.json({
+    serverNow: now,
+    assessments: rows.map(({ a, t }) => ({
+      id: a.id, title: a.title, startsAt: a.startsAt, endsAt: a.endsAt, durationMinutes: a.durationMinutes,
+      phase: phaseOf(a, now), resultsPublished: a.resultsPublished,
+      attempt: attemptSummary(t),
+      score: a.resultsPublished && t?.score != null ? toNum(t.score) : null,
+    })),
+  });
+});
+
+assessmentsRouter.post('/join', async (req, res) => {
+  const { code } = parse(z.object({ code: z.string().trim().min(4).max(12) }).strict(), req.body);
+  const userId = req.user!.id;
+  const id = await db.transaction(async (tx) => {
+    // FOR UPDATE: two people taking the last seat at the same moment wait for each other.
+    const [a] = await tx.select().from(assessments)
+      .where(and(eq(assessments.joinCode, code), eq(assessments.status, 'PUBLISHED'))).for('update');
+    if (!a) throw new HttpError(404, 'CODE_INVALID', 'No exam has that code. Check it with an organiser.');
+    const [already] = await tx.select().from(registrations)
+      .where(and(eq(registrations.assessmentId, a.id), eq(registrations.userId, userId)));
+    if (already) return a.id;
+    if (phaseOf(a) === 'ENDED') throw conflict('ASSESSMENT_CLOSED', 'This exam has already ended.');
+    if (!a.registrationOpen) throw conflict('REGISTRATION_CLOSED', 'Registration for this exam is closed.');
+    if (a.maxParticipants) {
+      const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(registrations)
+        .where(eq(registrations.assessmentId, a.id));
+      if (n >= a.maxParticipants) throw conflict('ASSESSMENT_FULL', 'This exam is full.');
+    }
+    await tx.insert(registrations).values({ assessmentId: a.id, userId });
+    return a.id;
+  });
+  res.json({ id });
+});
+
+assessmentsRouter.get('/:id', async (req, res) => {
+  const a = await registeredAssessment(idParam(req), req.user!.id);
+  const qs = await db.select({ type: questions.type, marks: questions.marks, negative: questions.negativeMarks })
+    .from(questions).where(eq(questions.assessmentId, a.id));
+  const [t] = await db.select().from(attempts).where(and(eq(attempts.assessmentId, a.id), eq(attempts.userId, req.user!.id)));
+  const count = (type: string) => qs.filter((q) => q.type === type).length;
+  res.json({
+    serverNow: new Date(),
+    assessment: {
+      id: a.id, title: a.title, instructionsMd: a.instructionsMd, startsAt: a.startsAt, endsAt: a.endsAt,
+      durationMinutes: a.durationMinutes, phase: phaseOf(a), resultsPublished: a.resultsPublished,
+      logTabSwitches: a.logTabSwitches,
+      questionCount: qs.length, single: count('SINGLE'), multiple: count('MULTIPLE'), coding: count('CODING'),
+      totalMarks: qs.reduce((s, q) => s + toNum(q.marks), 0),
+      negativeMarking: qs.some((q) => toNum(q.negative) > 0),
+    },
+    attempt: attemptSummary(t ?? null),
+  });
+});
+
+assessmentsRouter.post('/:id/start', async (req, res) => {
+  const a = await registeredAssessment(idParam(req), req.user!.id);
+  const userId = req.user!.id;
+
+  const [existing] = await db.select().from(attempts).where(and(eq(attempts.assessmentId, a.id), eq(attempts.userId, userId)));
+  if (existing) return res.json({ attemptId: existing.id });
+
+  const phase = phaseOf(a);
+  if (phase === 'UPCOMING') throw conflict('NOT_STARTED_YET', 'This exam has not started yet.');
+  if (phase !== 'LIVE') throw conflict('ASSESSMENT_CLOSED', 'This exam is closed.');
+
+  // Build this student's paper: question order, and option order inside each question.
+  const qs = await db.select({ id: questions.id, type: questions.type }).from(questions)
+    .where(eq(questions.assessmentId, a.id)).orderBy(asc(questions.position));
+  const opts = await optionsFor(qs.map((q) => q.id));
+  const ordered = a.shuffleQuestions ? shuffle(qs) : qs;
+  const paper: Paper = ordered.map((q) => {
+    const ids = (opts.get(q.id) ?? []).map((o) => o.id);
+    return { questionId: q.id, optionIds: a.shuffleOptions ? shuffle(ids) : ids };
+  });
+
+  // The database clock decides the end: start + duration, but never after the exam closes (decision D3).
+  // ON CONFLICT DO NOTHING: if Start is double-clicked, the second click finds the first attempt.
+  const [created] = await db.insert(attempts).values({
+    assessmentId: a.id, userId, paper,
+    endsAt: sql`least(now() + make_interval(mins => ${a.durationMinutes}), ${a.endsAt})`,
+  }).onConflictDoNothing().returning({ id: attempts.id });
+  if (created) return res.status(201).json({ attemptId: created.id });
+  const [again] = await db.select({ id: attempts.id }).from(attempts)
+    .where(and(eq(attempts.assessmentId, a.id), eq(attempts.userId, userId)));
+  res.json({ attemptId: again.id });
+});

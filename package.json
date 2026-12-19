@@ -1,0 +1,13 @@
+{
+  "name": "vision-club-oa",
+  "private": true,
+  "description": "Vision Club online assessment platform",
+  "workspaces": ["server", "web", "judge"],
+  "scripts": {
+    "dev": "npm run dev --workspace server & npm run dev --workspace web",
+    "build": "npm run build --workspace server && npm run build --workspace web && npm run build --workspace judge",
+    "test": "npm test --workspace server && npm test --workspace judge",
+    "typecheck": "npm run typecheck --workspaces"
+  },
+  "engines": { "node": ">=20" }
+}

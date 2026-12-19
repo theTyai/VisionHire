@@ -1,0 +1,27 @@
+import { z } from 'zod';
+
+// Every setting the backend needs, read once from environment variables (the .env file).
+// If something is missing or wrong, the server refuses to start and says which one.
+const schema = z.object({
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  PORT: z.coerce.number().int().default(4000),
+  DATABASE_URL: z.string().min(1),
+  WEB_ORIGIN: z.string().default('http://localhost:5173'),
+  ALLOW_SELF_REGISTRATION: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  JUDGE_TOKEN: z.string().min(16, 'JUDGE_TOKEN must be at least 16 characters'),
+  SAVE_GRACE_SECONDS: z.coerce.number().min(0).max(30).default(3),
+  SESSION_DAYS: z.coerce.number().int().min(1).max(30).default(7),
+});
+
+const parsed = schema.safeParse(process.env);
+if (!parsed.success) {
+  console.error('Settings problem in .env:');
+  for (const issue of parsed.error.issues) console.error(`  ${issue.path.join('.')}: ${issue.message}`);
+  process.exit(1);
+}
+
+export const config = parsed.data;
+export const isProduction = config.NODE_ENV === 'production';

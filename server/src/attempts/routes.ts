@@ -1,0 +1,231 @@
+// Everything a student does during the exam. Every route checks the attempt belongs to them.
+import { Router } from 'express';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { config } from '../config.js';
+import { db } from '../db/client.js';
+import { LANGUAGES, answers, assessments, attempts, questions, submissions } from '../db/schema.js';
+import { HttpError, conflict, idParam, notFound, parse } from '../lib/http.js';
+import { limitPerUser } from '../lib/rate-limit.js';
+import { toNum } from '../lib/util.js';
+import { optionsFor, testsFor } from '../questions/load.js';
+import { finalizeAttempt } from './finalize.js';
+
+export const attemptsRouter = Router();
+
+async function ownAttempt(attemptId: string, userId: string) {
+  const [t] = await db.select().from(attempts).where(and(eq(attempts.id, attemptId), eq(attempts.userId, userId)));
+  if (!t) throw notFound('That attempt'); // also for other people's attempts, so ids cannot be probed
+  return t;
+}
+
+const closedError = () => conflict('ATTEMPT_CLOSED', 'This exam is already submitted.');
+const replacedError = () => conflict('SESSION_REPLACED', 'This exam was opened on another device or tab.');
+
+/**
+ * Opens the exam on this device. The device number goes up by one, so any older tab
+ * or laptop gets "opened elsewhere" on its next save. Returns everything the exam screen needs.
+ */
+attemptsRouter.post('/:id/open', async (req, res) => {
+  const t = await ownAttempt(idParam(req), req.user!.id);
+  const [a] = await db.select().from(assessments).where(eq(assessments.id, t.assessmentId));
+  let deviceNo = t.deviceNo;
+  if (!t.submittedAt) {
+    const [u] = await db.update(attempts).set({ deviceNo: sql`${attempts.deviceNo} + 1`, lastSeenAt: new Date() })
+      .where(eq(attempts.id, t.id)).returning({ deviceNo: attempts.deviceNo });
+    deviceNo = u.deviceNo;
+  }
+  const qids = t.paper.map((p) => p.questionId);
+  const qs = qids.length ? await db.select().from(questions).where(inArray(questions.id, qids)) : [];
+  const opts = await optionsFor(qids);
+  const tests = await testsFor(qids);
+  const saved = await db.select().from(answers).where(eq(answers.attemptId, t.id));
+
+  const paper = t.paper.map((p, i) => {
+    const q = qs.find((x) => x.id === p.questionId)!;
+    const byId = new Map((opts.get(q.id) ?? []).map((o) => [o.id, o]));
+    return {
+      id: q.id, n: i + 1, type: q.type, title: q.title, bodyMd: q.bodyMd, topic: q.topic,
+      marks: toNum(q.marks), negativeMarks: toNum(q.negativeMarks), partialMarks: q.partialMarks,
+      timeLimitMs: q.timeLimitMs, memoryLimitMb: q.memoryLimitMb,
+      // Never is_correct, and only sample tests.
+      options: p.optionIds.filter((id) => byId.has(id)).map((id) => ({ id, bodyMd: byId.get(id)!.bodyMd })),
+      samples: (tests.get(q.id) ?? []).filter((c) => c.isSample).map((c) => ({ input: c.input, expected: c.expected })),
+    };
+  });
+  res.json({
+    serverNow: new Date(),
+    graceSeconds: config.SAVE_GRACE_SECONDS,
+    attempt: { id: t.id, deviceNo, endsAt: t.endsAt, startedAt: t.startedAt, submittedAt: t.submittedAt, submitReason: t.submitReason },
+    assessment: { id: a.id, title: a.title, logTabSwitches: a.logTabSwitches, durationMinutes: a.durationMinutes },
+    user: { name: req.user!.name, scholarNo: req.user!.scholarNo },
+    paper,
+    answers: saved.map((s) => ({
+      questionId: s.questionId, selected: s.selectedOptions ?? [], code: s.code, language: s.language,
+      forReview: s.forReview, version: s.version,
+    })),
+  });
+});
+
+/** Checked every 15 seconds by the exam screen: new end time (if extended), still open, still this device. */
+attemptsRouter.get('/:id/state', async (req, res) => {
+  const id = idParam(req);
+  const [t] = await db.update(attempts).set({ lastSeenAt: new Date() })
+    .where(and(eq(attempts.id, id), eq(attempts.userId, req.user!.id)))
+    .returning({ endsAt: attempts.endsAt, submittedAt: attempts.submittedAt, deviceNo: attempts.deviceNo, submitReason: attempts.submitReason });
+  if (!t) throw notFound('That attempt');
+  res.json({ serverNow: new Date(), ...t });
+});
+
+const saveLimit = limitPerUser(240, 60_000, 'save');
+const saveBody = z.object({
+  device: z.number().int().positive(),
+  version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  selected: z.array(z.string().uuid()).max(10).optional(),
+  code: z.string().max(65536).optional(),
+  language: z.enum(LANGUAGES).optional(),
+  forReview: z.boolean().default(false),
+}).strict();
+
+/**
+ * Saves one answer. The heart of the exam.
+ * 1. Lock the attempt row FOR SHARE (many saves can share it; closing the exam has to wait).
+ * 2. Check it is still open, still this device, and time is not up (the server's clock, not the laptop's).
+ * 3. Store it only if its version is newer than what is stored, so a late, older save can never win.
+ */
+attemptsRouter.put('/:id/answers/:questionId', saveLimit, async (req, res) => {
+  const attemptId = idParam(req);
+  const questionId = idParam(req, 'questionId');
+  const body = parse(saveBody, req.body);
+  if (Buffer.byteLength(body.code ?? '') > 65536) throw new HttpError(413, 'TOO_LARGE', 'Code is limited to 64 KB.');
+
+  const result = await db.transaction(async (tx) => {
+    const { rows } = await tx.execute<{
+      paper: { questionId: string; optionIds: string[] }[]; submitted_at: Date | null; device_no: number; open: boolean;
+    }>(sql`
+      SELECT paper, submitted_at, device_no,
+             clock_timestamp() < ends_at + make_interval(secs => ${config.SAVE_GRACE_SECONDS}) AS open
+      FROM attempts WHERE id = ${attemptId} AND user_id = ${req.user!.id} FOR SHARE`);
+    const t = rows[0];
+    if (!t) throw notFound('That attempt');
+    if (t.submitted_at) throw closedError();
+    if (!t.open) throw conflict('DEADLINE_PASSED', 'Time is up for this exam.');
+    if (t.device_no !== body.device) throw replacedError();
+    const entry = t.paper.find((p) => p.questionId === questionId);
+    if (!entry) throw notFound('That question');
+    const selected = body.selected ?? [];
+    if (selected.some((o) => !entry.optionIds.includes(o))) throw new HttpError(400, 'BAD_OPTION', 'That choice is not part of this question.');
+
+    const saved = await tx.execute<{ version: string }>(sql`
+      INSERT INTO answers (attempt_id, question_id, selected_options, code, language, for_review, version, saved_at)
+      VALUES (${attemptId}, ${questionId}, ${selected.length ? sql`ARRAY[${sql.join(selected.map((o) => sql`${o}`), sql`, `)}]::uuid[]` : sql`NULL`},
+              ${body.code ?? null}, ${body.language ?? null}, ${body.forReview}, ${body.version}, clock_timestamp())
+      ON CONFLICT (attempt_id, question_id) DO UPDATE SET
+        selected_options = excluded.selected_options, code = excluded.code, language = excluded.language,
+        for_review = excluded.for_review, version = excluded.version, saved_at = excluded.saved_at
+      WHERE answers.version < excluded.version
+      RETURNING version`);
+    await tx.update(attempts).set({ lastSeenAt: new Date() }).where(eq(attempts.id, attemptId));
+    if (saved.rowCount) return { version: body.version, stale: false };
+    const [cur] = await tx.select({ version: answers.version }).from(answers)
+      .where(and(eq(answers.attemptId, attemptId), eq(answers.questionId, questionId)));
+    // Same version sent twice (a retry) counts as success.
+    return { version: cur.version, stale: cur.version !== body.version };
+  });
+  res.json({ ...result, serverNow: new Date() });
+});
+
+attemptsRouter.post('/:id/events', limitPerUser(60, 60_000, 'events'), async (req, res) => {
+  const attemptId = idParam(req);
+  const body = parse(z.object({ type: z.enum(['TAB_HIDDEN']) }).strict(), req.body);
+  const t = await ownAttempt(attemptId, req.user!.id);
+  const [a] = await db.select({ log: assessments.logTabSwitches }).from(assessments).where(eq(assessments.id, t.assessmentId));
+  if (a.log && !t.submittedAt && body.type === 'TAB_HIDDEN') {
+    await db.update(attempts).set({ tabSwitches: sql`${attempts.tabSwitches} + 1` }).where(eq(attempts.id, attemptId));
+  }
+  res.status(204).end();
+});
+
+attemptsRouter.post('/:id/submit', async (req, res) => {
+  const t = await ownAttempt(idParam(req), req.user!.id);
+  const { device } = parse(z.object({ device: z.number().int().positive() }).strict(), req.body);
+  if (!t.submittedAt && t.deviceNo !== device) throw replacedError();
+  await finalizeAttempt(t.id, 'STUDENT');
+  const [after] = await db.select({ submittedAt: attempts.submittedAt, submitReason: attempts.submitReason })
+    .from(attempts).where(eq(attempts.id, t.id));
+  res.json(after); // repeating it returns the same state
+});
+
+// ---------- Coding: run samples, submit, see verdicts ----------
+
+const codeBody = z.object({
+  device: z.number().int().positive(),
+  requestId: z.string().uuid(),
+  language: z.enum(LANGUAGES),
+  code: z.string().min(1, 'Write some code first.').max(65536),
+}).strict();
+
+function codeRoute(sampleOnly: boolean) {
+  return async (req: import('express').Request, res: import('express').Response) => {
+    const attemptId = idParam(req);
+    const questionId = idParam(req, 'questionId');
+    const body = parse(codeBody, req.body);
+    const t = await ownAttempt(attemptId, req.user!.id);
+    if (t.submittedAt) throw closedError();
+    if (t.deviceNo !== body.device) throw replacedError();
+    if (Date.now() > t.endsAt.getTime() + config.SAVE_GRACE_SECONDS * 1000) {
+      throw conflict('DEADLINE_PASSED', 'Time is up for this exam.');
+    }
+    if (!t.paper.some((p) => p.questionId === questionId)) throw notFound('That question');
+    const [q] = await db.select({ type: questions.type }).from(questions).where(eq(questions.id, questionId));
+    if (q?.type !== 'CODING') throw notFound('That question');
+
+    // One run or submission waiting at a time per student keeps the queue fair.
+    const [pending] = await db.select({ id: submissions.id }).from(submissions).where(and(
+      eq(submissions.attemptId, attemptId), eq(submissions.sampleOnly, sampleOnly),
+      sql`${submissions.status} IN ('QUEUED','RUNNING')`, sql`${submissions.requestId} <> ${body.requestId}`,
+    )).limit(1);
+    if (pending) throw new HttpError(429, 'JUDGE_BUSY', 'Your previous one is still being checked. Wait for its result.');
+
+    // Same requestId twice (double click, retry) is stored once.
+    await db.insert(submissions).values({
+      requestId: body.requestId, attemptId, questionId, sampleOnly, language: body.language, code: body.code,
+    }).onConflictDoNothing();
+    const [s] = await db.select({ id: submissions.id }).from(submissions)
+      .where(and(eq(submissions.attemptId, attemptId), eq(submissions.requestId, body.requestId)));
+    res.status(202).json({ id: s.id });
+  };
+}
+attemptsRouter.post('/:id/questions/:questionId/run', limitPerUser(10, 60_000, 'run'), codeRoute(true));
+attemptsRouter.post('/:id/questions/:questionId/submit', limitPerUser(6, 60_000, 'submit'), codeRoute(false));
+
+/** This student's runs and submissions for one question, newest first. */
+attemptsRouter.get('/:id/questions/:questionId/submissions', async (req, res) => {
+  const attemptId = idParam(req);
+  const questionId = idParam(req, 'questionId');
+  await ownAttempt(attemptId, req.user!.id);
+  const rows = await db.select().from(submissions)
+    .where(and(eq(submissions.attemptId, attemptId), eq(submissions.questionId, questionId)))
+    .orderBy(desc(submissions.createdAt)).limit(30);
+  const queued = await db.select({ n: sql<number>`count(*)::int` }).from(submissions)
+    .where(sql`${submissions.status} = 'QUEUED'`);
+  res.json({
+    queueLength: queued[0].n,
+    submissions: rows.map((s) => publicSubmission(s)),
+  });
+});
+
+type Detail = { tests?: { verdict: string; timeMs?: number; memoryKb?: number; output?: string; sample?: boolean }[]; compileOutput?: string };
+/** Hidden test inputs and outputs never leave the server; only the verdict for each. */
+export function publicSubmission(s: typeof submissions.$inferSelect) {
+  const d = (s.details ?? {}) as Detail;
+  return {
+    id: s.id, sampleOnly: s.sampleOnly, language: s.language, status: s.status, passed: s.passed, total: s.total,
+    marks: s.marks == null ? null : toNum(s.marks), createdAt: s.createdAt, judgedAt: s.judgedAt,
+    compileOutput: d.compileOutput?.slice(0, 4000) ?? null,
+    tests: (d.tests ?? []).map((x) => ({
+      verdict: x.verdict, timeMs: x.timeMs ?? null, memoryKb: x.memoryKb ?? null,
+      output: x.sample ? x.output?.slice(0, 2000) ?? null : null, sample: !!x.sample,
+    })),
+  };
+}
