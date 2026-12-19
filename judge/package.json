@@ -1,0 +1,13 @@
+{
+  "name": "@vc/judge",
+  "private": true,
+  "type": "module",
+  "description": "Runs students' code inside the isolate sandbox and reports verdicts to the backend",
+  "scripts": {
+    "dev": "tsx --env-file=.env src/index.ts",
+    "start": "node --env-file-if-exists=.env dist/index.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  }
+}
