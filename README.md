@@ -1,113 +1,78 @@
-<div align="center">
+# Vision Club online assessments
 
-# VisionHire
+A website for Vision Club's online exams: multiple-choice quizzes and coding rounds for up to about 300 students at once.
 
-### Assess. Rank. Recruit.
+- **Students** sign in, join an exam with a code, wait in the waiting room, take the exam, and see their results.
+- **Admins** create exams, add questions (one by one or by CSV), add students, watch the live room, add time, and publish results.
 
-<p>
-  A scalable MERN stack online assessment and recruitment platform engineered for high-concurrency MCQ-based hiring assessments and end-to-end recruitment pipelines. Built specifically for technical communities like VISION CSE.
-</p>
+The design and the reasons behind it are explained in plain language in [docs/how-it-works.md](docs/how-it-works.md). Start there if you are new to the project.
 
-<br/>
+## What is in this folder
 
-<img src="https://img.shields.io/badge/MERN-FullStack-green?style=for-the-badge" />
-<img src="https://img.shields.io/badge/MongoDB-Atlas-success?style=for-the-badge" />
-<img src="https://img.shields.io/badge/Redis-Queue-red?style=for-the-badge" />
-<img src="https://img.shields.io/badge/Socket.IO-Realtime-black?style=for-the-badge" />
-<img src="https://img.shields.io/badge/System%20Design-Scalable-blue?style=for-the-badge" />
-<img src="https://img.shields.io/badge/License-MIT-purple?style=for-the-badge" />
+| Folder | What it is | Language |
+|---|---|---|
+| `server/` | The backend: all the rules, the database, the timer | TypeScript, Express, PostgreSQL |
+| `web/` | The website people see | TypeScript, React |
+| `judge/` | A separate program that runs students' code safely, on its own server | TypeScript, isolate |
+| `deploy/` | Files for the real servers: Nginx, systemd, backups | |
+| `loadtest/` | A script that pretends to be 300 students | k6 |
+| `docs/` | Explanations and guides | |
 
-<br/>
-<br/>
+## Run it on your computer
 
-<img width="100%" src="https://capsule-render.vercel.app/api?type=waving&color=0:0D6F56,100:F2A900&height=180&section=header&text=VisionHire&fontSize=42&fontColor=ffffff&animation=fadeIn&fontAlignY=35"/>
+You need **Node.js 20 or newer** and **PostgreSQL 16** installed.
 
-</div>
+```bash
+# 1. Install everything (once)
+npm install
 
----
+# 2. Create the database (once)
+createdb vision_club
 
-# Overview
+# 3. Settings: copy the example and fill it in (once)
+cp server/.env.example server/.env
+#    Edit server/.env: set DATABASE_URL and a long random JUDGE_TOKEN.
 
-VisionHire is a production-oriented online assessment and recruitment platform designed using scalable system design principles to support concurrent MCQ-based hiring assessments and manage thousands of applicants across multiple recruitment phases.
+# 4. Create the tables, and some demo data to play with
+npm run db:migrate --workspace server
+npm run db:seed --workspace server
 
-The platform is built to handle **200–300 concurrent candidates** with:
-- fault-tolerant autosave architecture
-- queue-based submissions
-- real-time monitoring
-- anti-cheat systems
-- scalable MongoDB Atlas integration
-
-Inspired by modern hiring platforms like HackerRank, Mettl, and CodeSignal, but tailored for student-led technical communities.
-
----
-
-# Core Features
-
-## 1. Recruitment Pipeline & Phase Management
-- **Public Application Portal:** A beautifully designed, modern glassmorphism landing page and application form to collect candidate details (Branch, Section, Domains, Email, Scholar No).
-- **Global Phase Toggles:** Admins can securely toggle phases on/off globally:
-  - **Accept Applications Phase:** Enable/Disable the public recruitment form.
-  - **Online Assessment (OA) Phase:** Enable/Disable the ability for candidates to register for the test.
-- **Strict Identity Enforcement:** During the OA phase, candidates are restricted from signing up unless they use the exact email address registered during the application phase.
-- **Admin Application CRM:** A robust data table to search, filter, shortlist/reject candidates, and instantly export data to CSV.
-
-## 2. Candidate Assessment Features
-- Secure Authentication
-- Resume Upload
-- MCQ Assessment Engine
-- Real-Time Autosave
-- Question Palette Navigation
-- Mark For Review
-- Server-Side Timer
-- Auto Submission
-- Result Dashboard
-- Responsive UI & Dark Mode
-
-## 3. Admin Assessment Features
-- Create Assessments & Sets
-- Manage Questions (Markdown support)
-- CSV Bulk Upload for Questions
-- Live Candidate Monitoring (via WebSockets)
-- Analytics Dashboard
-- Leaderboards
-- Candidate Shortlisting based on scores
-- Result Export
-
----
-
-# System Design
-
-## Autosave Architecture
-
-```text
-Candidate Action
-        ↓
-Autosave API
-        ↓
-MongoDB Atlas
+# 5. Start the backend and the website (two terminals)
+npm run dev --workspace server
+npm run dev --workspace web
 ```
 
-## Anti-Cheat Mechanisms
-- Full-screen enforcement
-- Tab-switch detection (Violation logging)
-- Copy-paste prevention
-- Secure, token-based API access
-- Server-authoritative timer (prevents client-side manipulation)
+Open http://localhost:5173 and sign in:
 
----
+| Who | Email | Password |
+|---|---|---|
+| Admin | admin@visionclub.local | password123 |
+| Student | student1@visionclub.local … student5@visionclub.local | password123 |
 
-# Tech Stack
+The demo exam is already live, with join code `DEMO24`.
 
-**Frontend:** React, Redux Toolkit, React Router, Tailwind CSS, Framer Motion, Lucide Icons, Vite
-**Backend:** Node.js, Express.js, MongoDB (Mongoose), Redis, Socket.io
-**Security:** JWT, Bcrypt, Helmet, Express Rate Limit, CORS
+On Windows, use PowerShell or Git Bash. `copy server\.env.example server\.env` works instead of `cp`.
 
----
+**Coding questions** need the judge, which only runs on Linux (it uses the `isolate` sandbox). Without it, runs and submissions wait in the queue; everything else works. See [docs/judge.md](docs/judge.md).
 
-# Installation & Setup
+## Checks
 
-1. Clone the repository.
-2. Ensure you have MongoDB and Redis installed and running locally.
-3. In `/backend`: run `npm install`, set up your `.env` file, and run `npm run dev`.
-4. In `/frontend`: run `npm install`, set up your `.env` file, and run `npm run dev`.
-5. Access the application at `http://localhost:5173`.
+```bash
+npm test                                   # backend and judge tests
+npm run typecheck                          # TypeScript checks for all three parts
+```
+
+The backend tests need a separate, empty test database:
+
+```bash
+createdb vision_club_test
+TEST_DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/vision_club_test npm test --workspace server
+```
+
+## Going live
+
+Follow [docs/deploy.md](docs/deploy.md). In short: one Linux server for the website and database, plus a second one for the judge if your exam has coding questions. Do the load test in [docs/load-test.md](docs/load-test.md) before a real event.
+
+## The old app
+
+The previous MongoDB version is kept in git under the tag `v1-mern`. To look at it: `git checkout v1-mern`.
