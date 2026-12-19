@@ -1,0 +1,17 @@
+# systemd unit for the judge, on the judge server only. Copy to /etc/systemd/system/, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now vision-judge
+# The judge runs as root because isolate needs it to set up sandboxes;
+# student code itself always runs inside isolate as an unprivileged user.
+[Unit]
+Description=Vision Club judge
+After=network-online.target isolate.service
+Requires=isolate.service
+
+[Service]
+WorkingDirectory=/opt/vision-club/judge
+ExecStart=/usr/bin/node --env-file=.env dist/index.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
