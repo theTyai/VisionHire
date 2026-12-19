@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+/* The Vision Club look: the OMR answer sheet. Colours are named for what they do. */
+@theme {
+  --font-sans: "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --color-paper: #EEF4F1;      /* page background */
+  --color-ink: #10231E;        /* main text, filled bubbles */
+  --color-sub: #34514A;        /* secondary text */
+  --color-muted: #46635A;      /* hints */
+  --color-line: #C9DCD4;       /* borders */
+  --color-line-strong: #7FA597;
+  --color-dot: #5E8779;        /* empty bubble outline */
+  --color-brand: #0D6F56;      /* buttons */
+  --color-brand-ink: #0B5E49;  /* links */
+  --color-brand-dark: #07352B; /* hero panels */
+  --color-soft: #D9EDE5;       /* selected row */
+  --color-mint: #E0F0EA;       /* chosen option */
+  --color-amber: #F2A900;      /* attention, marked for review */
+  --color-amber-soft: #FFF1C7;
+  --color-danger: #9A3412;
+  --color-danger-soft: #FDE7D3;
+  --color-on-dark: #CFE1DA;    /* text on dark green */
+}
+
+/* Plain element styles go in the base layer, so Tailwind classes can override them. */
+@layer base {
+html { background: var(--color-paper); color: var(--color-ink); }
+body { margin: 0; font-family: var(--font-sans); font-size: 17px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+a { color: var(--color-brand-ink); }
+a:hover { color: var(--color-brand-dark); }
+:focus-visible { outline: 3px solid var(--color-amber); outline-offset: 2px; }
+.wide { font-stretch: 112%; }
+.narrow { font-stretch: 78%; }
+.nums { font-variant-numeric: tabular-nums; }
+
+}
+
+@layer components {
+/* Markdown inside questions and instructions */
+.md { overflow-wrap: anywhere; }
+.md p { margin: 0 0 .8em; }
+.md p:last-child { margin-bottom: 0; }
+.md ul, .md ol { margin: 0 0 .8em; padding-left: 1.4em; }
+.md ul { list-style: disc; }
+.md ol { list-style: decimal; }
+.md h1, .md h2, .md h3 { font-weight: 700; font-stretch: 112%; margin: 1em 0 .4em; }
+.md h1 { font-size: 1.4em; }
+.md h2 { font-size: 1.25em; }
+.md h3 { font-size: 1.1em; }
+.md blockquote { border-left: 3px solid var(--color-line); padding-left: 1em; color: var(--color-sub); }
+.md li { margin: .25em 0; }
+.md code { font-family: var(--font-mono); font-size: .9em; background: #fff; border: 1px solid var(--color-line); border-radius: 4px; padding: 0 .3em; }
+.md pre { background: #fff; border: 1px solid var(--color-line); border-radius: 6px; padding: 16px 18px; overflow-x: auto; font-size: 15px; line-height: 1.6; }
+.md pre code { border: 0; padding: 0; background: none; }
+.md img { max-width: 100%; border-radius: 6px; }
+.md table { border-collapse: collapse; margin: 0 0 .8em; }
+.md th, .md td { border: 1px solid var(--color-line); padding: 4px 10px; }
+.md a { font-weight: 600; }
+}

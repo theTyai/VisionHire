@@ -1,0 +1,255 @@
+// The exam engine: keeps answers, saves them reliably, and keeps time with the server.
+//
+// How saving works:
+// - Every change gets a version number that only goes up. The server ignores an older version
+//   arriving after a newer one, so answers can never go backwards.
+// - Changes wait in a "pending" list (also copied to localStorage) until the server confirms them.
+//   If the internet drops, they stay there and are retried; a page refresh does not lose them either.
+// - "All answers saved" is shown only when the pending list is empty.
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ApiError, get, post, put, serverNow } from '../../lib/api';
+import type { Language, OpenAttempt, PaperQuestion } from '../../lib/types';
+import { isStarter } from './starters';
+
+export type Answer = { selected: string[]; code: string | null; language: Language | null; forReview: boolean; version: number };
+export type SaveStatus = 'saved' | 'saving' | 'offline';
+export type Ending = null | { reason: 'STUDENT' | 'TIME_UP' | 'ADMIN' | 'CLOSED' };
+
+type Engine = {
+  data: OpenAttempt;
+  paper: PaperQuestion[];
+  answers: Record<string, Answer>;
+  status: SaveStatus;
+  pendingCount: number;
+  endsAt: number;
+  replaced: boolean;
+  ended: Ending;
+  extendedBy: number;
+  setAnswer: (questionId: string, change: Partial<Omit<Answer, 'version'>>, opts?: { debounceMs?: number }) => void;
+  flush: () => Promise<boolean>;
+  finish: () => Promise<void>;
+  takeOver: () => Promise<void>;
+};
+
+const Ctx = createContext<Engine | null>(null);
+export const useExam = () => {
+  const e = useContext(Ctx);
+  if (!e) throw new Error('useExam outside ExamProvider');
+  return e;
+};
+
+const storeKey = (attemptId: string) => `vc-pending-${attemptId}`;
+let lastVersion = 0;
+/** Versions are based on the clock so a second device always continues above the first. */
+const nextVersion = () => (lastVersion = Math.max(lastVersion + 1, Date.now()));
+
+export function ExamProvider({ data: initial, children, onReopen }: { data: OpenAttempt; children: ReactNode; onReopen: () => Promise<OpenAttempt> }) {
+  const [data, setData] = useState(initial);
+  const attemptId = data.attempt.id;
+  const device = useRef(data.attempt.deviceNo);
+  const [answers, setAnswersState] = useState<Record<string, Answer>>(() => buildAnswers(initial));
+  const answersRef = useRef(answers);
+  const setAnswers = useCallback((a: Record<string, Answer>) => { answersRef.current = a; setAnswersState(a); }, []);
+  const pending = useRef<Record<string, Answer>>(loadPending(initial));
+  const [pendingCount, setPendingCount] = useState(Object.keys(pending.current).length);
+  const [status, setStatus] = useState<SaveStatus>(pendingCount ? 'saving' : 'saved');
+  const [endsAt, setEndsAt] = useState(Date.parse(initial.attempt.endsAt));
+  const [extendedBy, setExtendedBy] = useState(0);
+  const [replaced, setReplaced] = useState(false);
+  const [ended, setEnded] = useState<Ending>(initial.attempt.submittedAt ? { reason: (initial.attempt.submitReason as 'STUDENT') ?? 'CLOSED' } : null);
+  const sending = useRef(false);
+  const timers = useRef<Record<string, number>>({});
+  const stopped = useRef(!!initial.attempt.submittedAt);
+
+  const persist = useCallback(() => {
+    const n = Object.keys(pending.current).length;
+    setPendingCount(n);
+    try {
+      if (n) localStorage.setItem(storeKey(attemptId), JSON.stringify(pending.current));
+      else localStorage.removeItem(storeKey(attemptId));
+    } catch { /* storage full or blocked; the in-memory copy still retries */ }
+  }, [attemptId]);
+
+  const handleError = useCallback((e: unknown): 'retry' | 'stop' | 'drop' => {
+    if (!(e instanceof ApiError)) return 'retry';
+    if (e.code === 'SESSION_REPLACED') { setReplaced(true); return 'stop'; }
+    if (e.code === 'ATTEMPT_CLOSED' || e.code === 'DEADLINE_PASSED') {
+      stopped.current = true;
+      setEnded((x) => x ?? { reason: e.code === 'DEADLINE_PASSED' ? 'TIME_UP' : 'CLOSED' });
+      return 'stop';
+    }
+    if (e.status === 0 || e.status >= 500 || e.status === 429) return 'retry';
+    return 'drop'; // a request the server will never accept; keep going with the rest
+  }, []);
+
+  /** Sends pending answers one by one until none are left (or we go offline). */
+  const pump = useCallback(async () => {
+    if (sending.current || stopped.current) return;
+    sending.current = true;
+    let delay = 1000;
+    try {
+      while (Object.keys(pending.current).length && !stopped.current) {
+        const [qid, ans] = Object.entries(pending.current)[0];
+        setStatus('saving');
+        try {
+          const r = await put<{ version: number; stale: boolean }>(`/attempts/${attemptId}/answers/${qid}`, {
+            device: device.current, version: ans.version, selected: ans.selected,
+            code: ans.code ?? undefined, language: ans.language ?? undefined, forReview: ans.forReview,
+          });
+          // Only remove it if nothing newer was typed while this one was on its way.
+          if (pending.current[qid]?.version === ans.version || r.stale) delete pending.current[qid];
+          persist();
+          delay = 1000;
+        } catch (e) {
+          const what = handleError(e);
+          if (what === 'drop') { delete pending.current[qid]; persist(); continue; }
+          if (what === 'stop') break;
+          setStatus('offline');
+          await new Promise((r) => setTimeout(r, delay));
+          delay = Math.min(delay * 2, 10_000);
+        }
+      }
+    } finally {
+      sending.current = false;
+      if (!Object.keys(pending.current).length) setStatus('saved');
+    }
+  }, [attemptId, handleError, persist]);
+
+  const setAnswer = useCallback<Engine['setAnswer']>((qid, change, opts) => {
+    if (stopped.current) return;
+    const base = answersRef.current[qid] ?? { selected: [], code: null, language: null, forReview: false, version: 0 };
+    const next = { ...base, ...change, version: nextVersion() };
+    pending.current[qid] = next;
+    answersRef.current = { ...answersRef.current, [qid]: next };
+    setAnswers(answersRef.current);
+    window.clearTimeout(timers.current[qid]);
+    setStatus('saving');
+    // Typing code: wait for a short pause before sending. Clicking an option: send now.
+    timers.current[qid] = window.setTimeout(() => { persist(); pump(); }, opts?.debounceMs ?? 0);
+  }, [persist, pump, setAnswers]);
+
+  const flush = useCallback(async () => {
+    Object.values(timers.current).forEach((t) => window.clearTimeout(t));
+    persist();
+    await pump();
+    return Object.keys(pending.current).length === 0;
+  }, [persist, pump]);
+
+  // Retry when the browser says the connection is back, and every few seconds anyway.
+  useEffect(() => {
+    const kick = () => pump();
+    window.addEventListener('online', kick);
+    const t = setInterval(kick, 5000);
+    if (Object.keys(pending.current).length) pump();
+    return () => { window.removeEventListener('online', kick); clearInterval(t); };
+  }, [pump]);
+
+  // Heartbeat: picks up extra time, admin submission, or the exam opening on another device.
+  useEffect(() => {
+    if (ended) return;
+    const check = async () => {
+      try {
+        const s = await get<{ endsAt: string; submittedAt: string | null; deviceNo: number; submitReason: string | null }>(`/attempts/${attemptId}/state`);
+        const newEnd = Date.parse(s.endsAt);
+        setEndsAt((old) => {
+          if (newEnd > old + 1000) setExtendedBy(Math.round((newEnd - old) / 60000));
+          return newEnd;
+        });
+        if (s.deviceNo !== device.current && !s.submittedAt) setReplaced(true);
+        if (s.submittedAt) { stopped.current = true; setEnded({ reason: (s.submitReason as 'ADMIN') ?? 'CLOSED' }); }
+      } catch { /* offline: the save indicator already says so */ }
+    };
+    const t = setInterval(check, 15_000);
+    return () => clearInterval(t);
+  }, [attemptId, ended]);
+
+  // When time is up: send what is left (the server allows a few seconds of grace), then wait for the server to close it.
+  useEffect(() => {
+    if (ended) return;
+    const t = setInterval(async () => {
+      if (serverNow() < endsAt) return;
+      clearInterval(t);
+      await flush();
+      stopped.current = true;
+      setEnded({ reason: 'TIME_UP' });
+    }, 500);
+    return () => clearInterval(t);
+  }, [endsAt, ended, flush]);
+
+  // Optional tab-switch counter (only if the organiser switched it on).
+  useEffect(() => {
+    if (!data.assessment.logTabSwitches || ended) return;
+    const onHide = () => { if (document.visibilityState === 'hidden') post(`/attempts/${attemptId}/events`, { type: 'TAB_HIDDEN' }).catch(() => {}); };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, [attemptId, data.assessment.logTabSwitches, ended]);
+
+  // Warn before closing the tab while answers are still unsent.
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (Object.keys(pending.current).length) { e.preventDefault(); } };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, []);
+
+  const finish = useCallback(async () => {
+    await flush();
+    try {
+      await post(`/attempts/${attemptId}/submit`, { device: device.current });
+      stopped.current = true;
+      localStorage.removeItem(storeKey(attemptId));
+      setEnded({ reason: 'STUDENT' });
+    } catch (e) {
+      if (handleError(e) === 'retry') throw e;
+    }
+  }, [attemptId, flush, handleError]);
+
+  const takeOver = useCallback(async () => {
+    const fresh = await onReopen();
+    device.current = fresh.attempt.deviceNo;
+    setData(fresh);
+    setEndsAt(Date.parse(fresh.attempt.endsAt));
+    // Keep anything typed here that the server has not seen; it outranks the server's copy by version.
+    setAnswers({ ...buildAnswers(fresh), ...pending.current });
+    setReplaced(false);
+    pump();
+  }, [onReopen, pump, setAnswers]);
+
+  const value = useMemo<Engine>(() => ({
+    data, paper: data.paper, answers, status, pendingCount, endsAt, replaced, ended, extendedBy,
+    setAnswer, flush, finish, takeOver,
+  }), [data, answers, status, pendingCount, endsAt, replaced, ended, extendedBy, setAnswer, flush, finish, takeOver]);
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+function buildAnswers(d: OpenAttempt): Record<string, Answer> {
+  const out: Record<string, Answer> = {};
+  for (const a of d.answers) {
+    out[a.questionId] = { selected: a.selected, code: a.code, language: a.language, forReview: a.forReview, version: a.version };
+    lastVersion = Math.max(lastVersion, a.version);
+  }
+  // Unsent answers from before a refresh win if they are newer.
+  for (const [qid, p] of Object.entries(loadPending(d))) {
+    if (!out[qid] || p.version > out[qid].version) out[qid] = p;
+  }
+  return out;
+}
+
+function loadPending(d: OpenAttempt): Record<string, Answer> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(storeKey(d.attempt.id)) ?? '{}') as Record<string, Answer>;
+    const server = new Map(d.answers.map((a) => [a.questionId, a.version]));
+    const keep: Record<string, Answer> = {};
+    for (const [qid, a] of Object.entries(raw)) {
+      if (a.version > (server.get(qid) ?? 0) && d.paper.some((q) => q.id === qid)) {
+        keep[qid] = a;
+        lastVersion = Math.max(lastVersion, a.version);
+      }
+    }
+    return keep;
+  } catch {
+    return {};
+  }
+}
+
+export const isAnswered = (q: PaperQuestion, a?: Answer) =>
+  !!a && (q.type === 'CODING' ? !isStarter(a.code) : a.selected.length > 0);

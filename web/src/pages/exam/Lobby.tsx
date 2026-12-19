@@ -1,0 +1,180 @@
+// The instructions and waiting room. Students arrive early, read the rules, check their device,
+// try a practice question, and the Start button unlocks the moment the exam opens.
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { get, post, serverNow } from '../../lib/api';
+import { useNow } from '../../lib/useNow';
+import { clock, dateOf, timeOf, untilText } from '../../lib/time';
+import type { AttemptSummary, Phase } from '../../lib/types';
+import { Button, Checkbox, ErrorBox, Loading, Markdown, PhaseBadge } from '../../components/ui';
+import { Header, participantLinks } from '../../components/Header';
+
+type Detail = {
+  serverNow: string;
+  assessment: {
+    id: string; title: string; instructionsMd: string; startsAt: string | null; endsAt: string | null; durationMinutes: number;
+    phase: Phase; resultsPublished: boolean; logTabSwitches: boolean; questionCount: number; single: number; multiple: number;
+    coding: number; totalMarks: number; negativeMarking: boolean;
+  };
+  attempt: AttemptSummary;
+};
+
+export function ExamLobbyPage() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const q = useQuery({ queryKey: ['assessment', id], queryFn: () => get<Detail>(`/assessments/${id}`), refetchInterval: 20_000 });
+  const now = useNow();
+  const [agreed, setAgreed] = useState(false);
+  const start = useMutation({
+    mutationFn: () => post<{ attemptId: string }>(`/assessments/${id}/start`),
+    onSuccess: (r) => nav(`/attempts/${r.attemptId}`),
+  });
+
+  if (q.isPending) return <Loading />;
+  if (q.error) return <div className="p-8"><ErrorBox error={q.error} /></div>;
+  const { assessment: a, attempt } = q.data;
+  const startsIn = a.startsAt ? (Date.parse(a.startsAt) - now) / 1000 : 0;
+  const closesIn = a.endsAt ? (Date.parse(a.endsAt) - now) / 1000 : Infinity;
+  const open = a.phase !== 'DRAFT' && startsIn <= 0 && closesIn > 0;
+  const lateBy = closesIn < a.durationMinutes * 60 ? closesIn : null;
+
+  const parts = [
+    a.single && `${a.single} single-choice`, a.multiple && `${a.multiple} multiple-select`, a.coding && `${a.coding} coding`,
+  ].filter(Boolean).join(', ');
+
+  return (
+    <div className="min-h-screen">
+      <Header links={participantLinks} />
+      <main className="mx-auto max-w-[1200px] px-8 pt-10 pb-16 max-sm:px-4">
+        <Link to="/" className="font-semibold">← Dashboard</Link>
+        <div className="mt-4 mb-8 flex flex-wrap items-end justify-between gap-6">
+          <div>
+            <PhaseBadge phase={a.phase} />
+            <h1 className="mt-2 text-[42px] leading-tight font-bold" style={{ fontStretch: '114%' }}>{a.title}</h1>
+            <p className="mt-1 text-sub">{a.questionCount} questions ({parts}). {a.totalMarks} marks. {a.durationMinutes} minutes.</p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-start gap-10">
+          <section className="min-w-0 flex-[999_1_560px]">
+            <div className="rounded-xl bg-white p-8 max-sm:p-5">
+              <h2 className="wide mb-4 text-xl font-bold">Instructions</h2>
+              {a.instructionsMd ? <Markdown className="text-[17px]">{a.instructionsMd}</Markdown> : <p className="text-muted">No special instructions.</p>}
+              <h3 className="wide mt-8 mb-3 text-lg font-bold">How this exam works</h3>
+              <ul className="flex list-disc flex-col gap-2 pl-5 text-sub">
+                <li>The timer starts when you press <strong>Start</strong>, and runs on our server. Changing your laptop's clock does nothing.</li>
+                <li>Every answer saves by itself. The top bar says <strong>All answers saved</strong> when everything is safe.</li>
+                <li>If the internet drops, keep working. Answers wait on this device and are sent when it returns.</li>
+                <li>If your laptop dies, sign in on another one. Your exam opens where you left it, with the same time left.</li>
+                <li>When time runs out, the exam is submitted for you.</li>
+                {a.negativeMarking && <li>Some questions take marks away for a wrong answer. The marks are shown on each question.</li>}
+                {a.coding > 0 && <li>Coding questions accept C, C++, Java and Python. Your best submission counts, and code you didn't submit is submitted when time ends.</li>}
+                {a.logTabSwitches && <li>Organisers can see how many times you left the exam tab. It does not end your exam.</li>}
+              </ul>
+            </div>
+            {a.phase === 'UPCOMING' && <PracticeQuestion />}
+          </section>
+
+          <aside className="min-w-0 flex-[1_1_320px]">
+            <div className="rounded-xl bg-brand-dark p-7 text-white">
+              {attempt?.submittedAt ? (
+                <>
+                  <div className="wide text-2xl font-bold">You've finished</div>
+                  <p className="mt-2 text-on-dark">Your answers are stored. {a.resultsPublished ? 'Results are out.' : 'Results appear when Vision Club publishes them.'}</p>
+                  {a.resultsPublished && <Link to={`/exams/${a.id}/result`} className="mt-5 inline-flex min-h-12 items-center rounded-md bg-amber px-6 font-bold text-ink no-underline">See your result</Link>}
+                </>
+              ) : attempt ? (
+                <>
+                  <div className="wide text-2xl font-bold">Exam in progress</div>
+                  <p className="mt-2 text-on-dark">Time keeps running while you're away.</p>
+                  <Button variant="amber" size="lg" className="mt-5 w-full" onClick={() => nav(`/attempts/${attempt.id}`)}>Continue the exam</Button>
+                </>
+              ) : (
+                <>
+                  <div className="text-lg text-on-dark">{open ? 'The exam is open' : closesIn <= 0 ? 'This exam has closed' : 'Starts in'}</div>
+                  {!open && closesIn > 0 && <div className="narrow nums text-[88px] leading-none font-bold">{untilText(startsIn)}</div>}
+                  <div className="mt-3 text-on-dark">{dateOf(a.startsAt)}, {timeOf(a.startsAt)} to {timeOf(a.endsAt)}</div>
+                  {open && lateBy != null && (
+                    <p className="mt-3 rounded-md bg-amber-soft px-3 py-2 text-ink">
+                      The exam closes in {clock(lateBy)}, so you'll have that long instead of {a.durationMinutes} minutes.
+                    </p>
+                  )}
+                  {closesIn > 0 && (
+                    <div className="mt-6 rounded-lg bg-white/10 p-3">
+                      <Checkbox checked={agreed} onChange={setAgreed} label={<span className="text-white">I've read the instructions</span>} />
+                    </div>
+                  )}
+                  {closesIn > 0 && (
+                    <Button variant="amber" size="lg" className="mt-4 w-full" disabled={!open || !agreed} busy={start.isPending} onClick={() => start.mutate()}>
+                      {open ? 'Start the exam' : 'Start unlocks when the exam opens'}
+                    </Button>
+                  )}
+                  {start.error && <div className="mt-3"><ErrorBox error={start.error} /></div>}
+                </>
+              )}
+            </div>
+            {!attempt?.submittedAt && <DeviceCheck />}
+          </aside>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+/** Quick checks before the exam: internet, clock, screen size, browser. */
+function DeviceCheck() {
+  const [online, setOnline] = useState(navigator.onLine);
+  const [ping, setPing] = useState<number | null>(null);
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    const t0 = performance.now();
+    get('/health').then(() => setPing(Math.round(performance.now() - t0))).catch(() => setPing(-1));
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, []);
+  const skew = Math.round(Math.abs(serverNow() - Date.now()) / 1000);
+  const rows: [string, boolean, string][] = [
+    ['Internet', online && ping !== -1, ping == null ? 'Checking…' : ping === -1 ? 'Cannot reach the server' : `Connected (${ping} ms)`],
+    ['Laptop clock', true, skew > 60 ? `Off by ${Math.round(skew / 60)} min. That's fine, we use the server's clock.` : 'In step with the server'],
+    ['Screen', window.innerWidth >= 1000, window.innerWidth >= 1000 ? 'Large enough' : 'Small. A laptop is better, especially for coding.'],
+    ['Browser', 'fetch' in window && 'localStorage' in window, 'Supported'],
+  ];
+  return (
+    <div className="mt-6 rounded-xl bg-white p-6">
+      <h2 className="wide mb-3 text-lg font-bold">Device check</h2>
+      <ul className="flex flex-col gap-2.5">
+        {rows.map(([name, ok, text]) => (
+          <li key={name} className="flex items-start gap-3">
+            <span aria-hidden="true" className={`mt-1 h-4 w-4 flex-none rounded-full ${ok ? 'bg-brand' : 'bg-amber'}`} />
+            <span><strong className="font-semibold">{name}:</strong> <span className="text-sub">{text}</span></span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** A practice question that runs only in the browser, so students learn the answer sheet before it counts. */
+function PracticeQuestion() {
+  const [pick, setPick] = useState<number | null>(null);
+  const options = ['3', '5', '6', '9'];
+  return (
+    <div className="mt-6 rounded-xl border-2 border-dashed border-line-strong p-8 max-sm:p-5">
+      <div className="mb-1 text-sm font-semibold tracking-wide text-muted uppercase">Practice while you wait · not marked</div>
+      <p className="mb-4 text-xl">How many sides does a hexagon have?</p>
+      <div className="flex flex-col gap-2.5">
+        {options.map((o, i) => (
+          <button key={o} onClick={() => setPick(i)} aria-pressed={pick === i}
+            className={`flex min-h-14 items-center gap-4 rounded-lg border-[1.5px] px-5 text-left text-lg ${pick === i ? 'border-brand bg-mint' : 'border-[#C0D6CD] bg-white hover:border-brand'}`}>
+            <span className={`h-8 w-8 flex-none rounded-full border-2 text-center leading-7 font-bold ${pick === i ? 'border-ink bg-ink text-white' : 'border-dot text-sub'}`}>{'ABCD'[i]}</span>
+            {o}
+          </button>
+        ))}
+      </div>
+      {pick != null && <p className="mt-4 font-medium">{pick === 2 ? 'Right. In the exam, your choice is saved the moment you click.' : 'Not quite, it is 6. In the exam you can change your answer any time before the end.'}</p>}
+    </div>
+  );
+}
