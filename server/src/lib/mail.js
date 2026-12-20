@@ -1,7 +1,7 @@
 // Optional email. Only works when SMTP_URL is set in .env (for example a Gmail app password or
 // your college mail server). Without it the app works exactly as before: admins hand out passwords.
 import nodemailer from 'nodemailer';
-import { config } from '../config.js';
+import { config, primaryWebOrigin } from '../config.js';
 
 let transport = null;
 export const mailEnabled = () => !!config.SMTP_URL;
@@ -21,12 +21,12 @@ export function loginEmail(name, email, password) {
       '',
       'An account has been made for you on the Vision Club exam platform.',
       '',
-      `Website:  ${config.WEB_ORIGIN}`,
+      `Website:  ${primaryWebOrigin}`,
       `Email:    ${email}`,
       `Password: ${password}`,
       '',
       'You will be asked to choose your own password the first time you sign in.',
-      `Before the exam, open ${config.WEB_ORIGIN}/system-check to test your browser and camera.`,
+      `Before the exam, open ${primaryWebOrigin}/system-check to test your browser and camera.`,
       '',
       'Vision Club',
     ].join('\n'),

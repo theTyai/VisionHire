@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { get, post } from '../../lib/api';
+import { apiUrl, get, post } from '../../lib/api';
 import { dateTimeOf, timeOf } from '../../lib/time';
 import { LEVEL_STYLE } from '../../lib/proctoring';
 import { Button, Card, ErrorBox, Field, Loading, Notice, Textarea } from '../../components/ui';
@@ -84,9 +84,9 @@ export function IntegrityReport({ exam }) {
           <h3 className="wide mb-3 text-xl font-bold">Camera and screen ({q.data.snapshots.length})</h3>
           <div className="flex gap-3 overflow-x-auto pb-2">
             {q.data.snapshots.map((s) => (
-              <a key={s.id} href={s.url} target="_blank" rel="noreferrer" className="flex-none no-underline">
+              <a key={s.id} href={apiUrl(s.url)} target="_blank" rel="noreferrer" className="flex-none no-underline">
                 <img
-                  src={s.url}
+                  src={apiUrl(s.url)}
                   alt={`${s.kind === 'SCREEN' ? 'Screenshot' : 'Webcam photo'} at ${timeOf(s.takenAt)}`}
                   loading="lazy"
                   className={`h-28 rounded-md border-2 object-cover ${s.flags.length ? 'border-danger' : 'border-line'} ${s.kind === 'SCREEN' ? 'w-48' : 'w-36'}`}

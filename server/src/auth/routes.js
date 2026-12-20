@@ -68,7 +68,7 @@ authRouter.post('/register', loginBurst, async (req, res) => {
       ? conflict('EMAIL_TAKEN', 'An account with this email already exists. Try signing in.')
       : conflict('SCHOLAR_TAKEN', 'This scholar number is already registered.');
   }
-  await createSession(res, user.id);
+  await createSession(res, user.id, req);
   res.status(201).json({ user: publicUser(user) });
 });
 
@@ -85,7 +85,7 @@ authRouter.post('/login', loginBurst, async (req, res) => {
   }
   if (user.disabled) throw new HttpError(403, 'ACCOUNT_DISABLED', 'This account is switched off. Ask an organiser.');
   failures.reset(body.email);
-  await createSession(res, user.id);
+  await createSession(res, user.id, req);
   res.json({ user: publicUser(user) });
 });
 

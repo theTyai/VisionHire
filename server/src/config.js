@@ -7,6 +7,7 @@ const schema = z.object({
   PORT: z.coerce.number().int().default(4000),
   DATABASE_URL: z.string().min(1),
   WEB_ORIGIN: z.string().default('http://localhost:5173'),
+  COOKIE_SAME_SITE: z.enum(['lax', 'none']).optional(),
   ALLOW_SELF_REGISTRATION: z
     .enum(['true', 'false'])
     .default('true')
@@ -32,3 +33,8 @@ if (!parsed.success) {
 
 export const config = parsed.data;
 export const isProduction = config.NODE_ENV === 'production';
+
+export const normalizeOrigin = (value) => value.trim().replace(/\/+$/, '');
+const originList = config.WEB_ORIGIN.split(',').map(normalizeOrigin).filter(Boolean);
+export const allowedOrigins = new Set(originList);
+export const primaryWebOrigin = originList[0] ?? 'http://localhost:5173';

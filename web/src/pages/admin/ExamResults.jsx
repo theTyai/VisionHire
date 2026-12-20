@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { get, post } from '../../lib/api';
+import { apiUrl, get, post } from '../../lib/api';
 import { dateTimeOf } from '../../lib/time';
 import { LANGUAGE_NAMES, VERDICT_TEXT } from '../../lib/types';
 import { Button, Card, Empty, ErrorBox, Loading, Modal, Notice } from '../../components/ui';
@@ -50,7 +50,7 @@ export function ExamResults({ exam }) {
           {r.data.published ? 'Hide results from students' : 'Publish results'}
         </Button>
         <a
-          href={`/api/admin/assessments/${id}/results.csv`}
+          href={apiUrl(`/admin/assessments/${id}/results.csv`)}
           className="inline-flex min-h-11 items-center rounded-md border-[1.5px] border-[#8FB3A7] bg-white px-5 font-semibold text-ink no-underline"
         >
           Download CSV

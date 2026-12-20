@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 import { and, eq, gt } from 'drizzle-orm';
-import { config, isProduction } from '../config.js';
+import { allowedOrigins, config, isProduction, normalizeOrigin } from '../config.js';
 import { db } from '../db/client.js';
 import { sessions, users } from '../db/schema.js';
 import { HttpError } from '../lib/http.js';
@@ -16,23 +16,36 @@ export const COOKIE = 'vc_session';
 
 const hash = (token) => createHash('sha256').update(token).digest();
 
-export async function createSession(res, userId) {
+function cookieOptions(req) {
+  const origin = req?.headers?.origin ? normalizeOrigin(req.headers.origin) : '';
+  const proto = req?.headers?.['x-forwarded-proto']?.split(',')[0]?.trim() || req?.protocol;
+  const host = req?.get?.('host');
+  const selfOrigin = host && proto ? `${proto}://${host}` : '';
+  const crossOrigin = Boolean(origin && allowedOrigins.has(origin) && origin !== selfOrigin);
+  const https = isProduction || proto === 'https';
+  const sameSite = config.COOKIE_SAME_SITE ?? (crossOrigin && https ? 'none' : 'lax');
+  return {
+    httpOnly: true,
+    sameSite,
+    secure: sameSite === 'none' ? true : isProduction,
+    path: '/',
+  };
+}
+
+export async function createSession(res, userId, req = null) {
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + config.SESSION_DAYS * 86_400_000);
   await db.insert(sessions).values({ tokenHash: hash(token), userId, expiresAt });
   res.cookie(COOKIE, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: isProduction,
+    ...cookieOptions(req),
     expires: expiresAt,
-    path: '/',
   });
 }
 
 export async function destroySession(req, res) {
   const token = req.cookies?.[COOKIE];
   if (token) await db.delete(sessions).where(eq(sessions.tokenHash, hash(token)));
-  res.clearCookie(COOKIE, { path: '/' });
+  res.clearCookie(COOKIE, cookieOptions(req));
 }
 
 /** Reads the cookie and puts the signed-in user on req.user (or leaves it empty). */

@@ -1,6 +1,34 @@
 // One small helper for talking to the backend. Every request sends the session cookie,
 // sends JSON, and turns error replies into an ApiError with a message that is safe to show.
 
+const DEFAULT_PROD_API = 'https://visionhire-y4ta.onrender.com';
+
+function normalizeBase(url) {
+  return url
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api$/, '');
+}
+
+function resolveApiBase() {
+  const configured = import.meta.env.VITE_API_URL;
+  if (configured && configured.trim()) return normalizeBase(configured);
+  if (typeof window === 'undefined') return '';
+  const { hostname, origin } = window.location;
+  // Local dev uses Vite's /api proxy; hosting web/dist on the backend uses same-origin /api.
+  if (hostname === 'localhost' || hostname === '127.0.0.1' || origin === DEFAULT_PROD_API) return '';
+  return DEFAULT_PROD_API;
+}
+
+export const API_BASE = resolveApiBase();
+
+/** Builds the full URL for an API path (works for both relative and cross-origin backends). */
+export function apiUrl(path) {
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalized = path === '/api' || path.startsWith('/api/') ? path : `/api${path.startsWith('/') ? '' : '/'}${path}`;
+  return `${API_BASE}${normalized}`;
+}
+
 export class ApiError extends Error {
   constructor(status, code, message, data = {}) {
     super(message);
@@ -24,9 +52,9 @@ export async function api(path, init = {}) {
   const sentAt = Date.now();
   let res;
   try {
-    res = await fetch(`/api${path}`, {
+    res = await fetch(apiUrl(path), {
       method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
-      credentials: 'same-origin',
+      credentials: API_BASE ? 'include' : 'same-origin',
       headers: init.body === undefined ? {} : { 'content-type': 'application/json' },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       signal: init.signal,

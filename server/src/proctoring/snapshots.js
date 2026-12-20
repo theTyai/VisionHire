@@ -66,6 +66,7 @@ adminSnapshotRouter.get('/snapshots/:id', async (req, res) => {
   if (!s) throw notFound('That picture');
   res.setHeader('Content-Type', 'image/jpeg');
   res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   res.sendFile(path.join(uploadRoot(), s.path));
 });
 

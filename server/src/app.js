@@ -5,7 +5,7 @@ import helmet from 'helmet';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { config } from './config.js';
+import { allowedOrigins, normalizeOrigin } from './config.js';
 import { pool } from './db/client.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { limitPerUser } from './lib/rate-limit.js';
@@ -30,14 +30,33 @@ import { adminAnalyticsRouter } from './admin/analytics.js';
  * A form on another website cannot send JSON to us without the browser asking our permission first,
  * and we never give that permission. Together with SameSite cookies this blocks forged requests.
  */
+function corsForAllowedOrigins(req, res, next) {
+  const origin = req.headers.origin ? normalizeOrigin(req.headers.origin) : '';
+  if (origin && allowedOrigins.has(origin) && !req.path.startsWith('/judge/')) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Server-Time');
+    if (req.method === 'OPTIONS') {
+      res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      res.setHeader('Access-Control-Max-Age', '600');
+      return res.status(204).end();
+    }
+  } else if (req.method === 'OPTIONS' && origin && !req.path.startsWith('/judge/')) {
+    return next(new HttpError(403, 'BAD_ORIGIN', 'Requests from other websites are not allowed.'));
+  }
+  next();
+}
+
 function jsonOnlyForChanges(req, _res, next) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
   const hasBody = Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding'];
   if (hasBody && !req.is('application/json')) {
     return next(new HttpError(415, 'JSON_ONLY', 'Send requests as JSON.'));
   }
-  const origin = req.headers.origin;
-  if (origin && origin !== config.WEB_ORIGIN && !req.path.startsWith('/judge/')) {
+  const origin = req.headers.origin ? normalizeOrigin(req.headers.origin) : '';
+  if (origin && !allowedOrigins.has(origin) && !req.path.startsWith('/judge/')) {
     return next(new HttpError(403, 'BAD_ORIGIN', 'Requests from other websites are not allowed.'));
   }
   next();
@@ -57,6 +76,7 @@ export function createApp() {
     next();
   });
   api.use(express.json({ limit: '4mb' }));
+  api.use(corsForAllowedOrigins);
   api.use(jsonOnlyForChanges);
 
   api.get('/health', async (_req, res) => {
