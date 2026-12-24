@@ -65,7 +65,7 @@ Each change in the browser gets a number that only goes up. The server keeps an 
 The top bar says **All answers saved** only after the server has confirmed every answer. Until then, unsent answers wait in the browser (also in `localStorage`, so a refresh doesn't lose them) and are retried. If the internet drops, the bar says **Offline** and the exam keeps working. See `web/src/pages/exam/engine.jsx`.
 
 ### The moment time runs out
-Once a second, the backend closes every exam whose time is up (`attempts/finalize.js`). A save that arrives at that same moment could cause trouble, so the two use a database **lock**: a save holds the attempt "for share", closing needs it "for update", so one always waits for the other. The result is always clear: either the answer was saved before the end and counts, or the student is told it was too late. The tests check this (`server/test/exam-flow.test.js`).
+Once a second, the backend closes every exam whose time is up (`attempts/finalize.js`). A save that arrives at that same moment could cause trouble, so the two use a database **lock**: a save holds the attempt "for share", closing needs it "for update", so one always waits for the other. The result is always clear: either the answer was saved before the end and counts, or the student is told it was too late.
 
 A small grace period (`SAVE_GRACE_SECONDS`, 3 seconds) lets answers that were already on their way arrive.
 

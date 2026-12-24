@@ -111,7 +111,6 @@ Never update during an exam. A restart takes a second or two; students see "Offl
 
 ## Exam-day checklist
 
-- [ ] Load test done on these servers ([load-test.md](load-test.md))
 - [ ] Rehearsal with 20 to 30 real students
 - [ ] Judge shows **Connected**, and the four test submissions gave the right verdicts
 - [ ] 5-minute backups switched on

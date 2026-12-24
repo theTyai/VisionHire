@@ -18,9 +18,10 @@ import { AdminBank } from './pages/admin/Bank';
 import { CertificatePage } from './pages/Certificate';
 
 function Protected({ admin, children }) {
-  const { user, loading } = useAuth();
+  const { user } = useAuth();
   const loc = useLocation();
-  if (loading) return <Loading />;
+  // No saved user and no answer yet: show the sign-in page now instead of a spinner.
+  // If the background check then finds a session, the sign-in page sends the person back here.
   if (!user) return <Navigate to="/login" state={{ from: loc.pathname }} replace />;
   if (user.mustChangePassword && loc.pathname !== '/account') return <Navigate to="/account" replace />;
   if (admin && user.role !== 'ADMIN') return <Navigate to="/" replace />;

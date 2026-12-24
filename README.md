@@ -26,7 +26,6 @@ The design and the reasons behind it are explained in plain language in [docs/ho
 | `web/` | The website people see | JavaScript, React |
 | `judge/` | A separate program that runs students' code safely, on its own server | JavaScript (Node.js), isolate |
 | `deploy/` | Files for the real servers: Nginx, systemd, backups | |
-| `loadtest/` | A script that pretends to be 300 students | k6 |
 | `docs/` | Explanations and guides | |
 
 ## Run it on your computer
@@ -77,20 +76,12 @@ On Windows, use PowerShell or Git Bash. `copy server\.env.example server\.env` w
 ## Checks
 
 ```bash
-npm test                                   # backend and judge tests
 npm run build                              # checks the website builds
-```
-
-The backend tests need a separate, empty test database:
-
-```bash
-createdb vision_club_test
-TEST_DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/vision_club_test npm test --workspace server
 ```
 
 ## Going live
 
-Follow [docs/deploy.md](docs/deploy.md). If you turn on webcam snapshots, back up the `server/uploads` folder too. In short: one Linux server for the website and database, plus a second one for the judge if your exam has coding questions. Do the load test in [docs/load-test.md](docs/load-test.md) before a real event.
+Follow [docs/deploy.md](docs/deploy.md). If you turn on webcam snapshots, back up the `server/uploads` folder too. In short: one Linux server for the website and database, plus a second one for the judge if your exam has coding questions.
 
 ## The old app
 

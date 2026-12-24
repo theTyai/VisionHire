@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ApiError, get, post } from '../lib/api';
 import { useAuth } from '../lib/auth';
 
-import { Button, ErrorBox, Field, Input, Logo } from '../components/ui';
+import { Button, ErrorBox, Field, Input, Logo, SlowHint } from '../components/ui';
 
 /** The answer-sheet "V": a grid of bubbles where the filled ones draw the logo. */
 function BubbleArt() {
@@ -105,6 +105,7 @@ export function LoginPage() {
         <Button type="submit" size="lg" busy={busy}>
           Sign in
         </Button>
+        <SlowHint active={busy} />
       </form>
       <p className="mt-6 text-base text-sub">Forgot your password? Ask a Vision Club organiser to reset it.</p>
       <p className="mt-2 text-base text-sub">

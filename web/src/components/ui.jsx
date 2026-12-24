@@ -1,5 +1,5 @@
 // Small building blocks used on every page, so buttons and fields look and behave the same everywhere.
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -47,10 +47,39 @@ export function Spinner({ small }) {
   );
 }
 
+// The free hosting plan puts the backend to sleep when nobody uses it, and waking it up
+// takes up to a minute. True once something has been waiting for more than 4 seconds.
+export function useSlow(active = true) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!active) return;
+    const t = setTimeout(() => setSlow(true), 4000);
+    return () => clearTimeout(t);
+  }, [active]);
+  return active && slow;
+}
+
+const WAKING = 'The server was asleep and is waking up. This can take up to a minute the first time.';
+
+/** A line that appears under a busy button when the server is slow to answer. */
+export function SlowHint({ active }) {
+  const slow = useSlow(active);
+  return slow ? (
+    <p role="status" className="text-center text-sm text-muted">
+      {WAKING}
+    </p>
+  ) : null;
+}
+
 export function Loading({ text = 'Loading' }) {
+  const slow = useSlow();
   return (
-    <div role="status" className="flex items-center justify-center gap-3 p-16 text-muted">
-      <Spinner /> {text}
+    <div role="status" className="flex flex-col items-center justify-center gap-2 p-16 text-muted">
+      <span className="flex items-center gap-3">
+        <Spinner /> {slow ? 'Starting the server' : text}
+      </span>
+      {slow && <span className="max-w-sm text-center text-sm">{WAKING}</span>}
     </div>
   );
 }
